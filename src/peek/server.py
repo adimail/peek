@@ -7,6 +7,7 @@ import html
 import json
 import mimetypes
 import secrets
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,12 +23,18 @@ STATIC = Path(__file__).parent / "static"
 ASSETS = {p.name: p for folder in ("vendor", "app") for p in (STATIC / folder).glob("*")
           if p.suffix in (".css", ".js", ".woff2")}
 SANDBOX = "sandbox allow-scripts allow-popups"
-CHUNK = 256 * 1024
+CHUNK = 4 * 1024 * 1024
 # Python's table misses some of these on some systems, and browsers are picky.
 TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
          ".mkv": "video/x-matroska", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".flac": "audio/flac",
          ".opus": "audio/ogg", ".avif": "image/avif", ".webp": "image/webp", ".woff2": "font/woff2",
          ".md": "text/plain; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript"}
+
+
+FAVICON = ('<link rel="icon" href="data:image/svg+xml,'
+           + quote('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" '
+                   'fill="#0b7a5b"/><path d="M5 16s4-7 11-7 11 7 11 7-4 7-11 7S5 16 5 16z" fill="#fff"/>'
+                   '<circle cx="16" cy="16" r="4" fill="#0b7a5b"/></svg>') + '">')
 
 
 def version(path):
@@ -36,6 +43,21 @@ def version(path):
     if path.suffix.lower() in (".html", ".htm"):
         files += [p for p in path.parent.iterdir() if p.suffix in (".css", ".js")]
     return str(max(p.stat().st_mtime_ns for p in files))
+
+
+def send_part(handler, file, start, count):
+    """Sends part of a file straight from disk where the system can. False if it
+    could not send it all, and then the connection is of no more use."""
+    end = start + count
+    while start < end:
+        if not handler.keep_going():
+            return False
+        n = handler.connection.sendfile(file, start, min(CHUNK, end - start))
+        if not n:
+            return False  # the file shrank
+        handler.sent(n)
+        start += n
+    return True
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -48,6 +70,7 @@ class Handler(BaseHTTPRequestHandler):
     secret: bytes
     cache: RenderCache
     prefs: dict
+    hub: object  # sharing, see share.py
 
     protocol_version = "HTTP/1.1"  # keep connections open between requests
     disable_nagle_algorithm = True  # and do not hold back small responses
@@ -136,16 +159,18 @@ class Handler(BaseHTTPRequestHandler):
             if cors:
                 self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
-            f.seek(start)
-            left = end - start + 1
-            while left > 0:
-                chunk = f.read(min(CHUNK, left))
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                left -= len(chunk)
-            if left > 0:  # the file shrank; the promised length is now wrong
+            if not send_part(self, f, start, end - start + 1):
                 self.close_connection = True
+
+    def keep_going(self):
+        return True
+
+    def sent(self, n):
+        """Called as a file goes out."""
+
+    def bar(self, path):
+        """Something above the page. Shared pages use it."""
+        return ""
 
     def script(self, name, nonce="peek", **data):
         attrs = "".join(f' data-{k}="{html.escape(v)}"' for k, v in data.items())
@@ -179,19 +204,21 @@ class Handler(BaseHTTPRequestHandler):
             data["chunks"] = self.chunk_url(path)
         extra = self.script("viewer3d.js", nonce) if 'id="stage3d"' in body else ""
         extra += self.script("viewers.js", nonce) if preview.kind == "full" else ""
-        look = "".join(f' data-{k}="{self.prefs[k]}"' for k in ("theme", "font"))
+        look = "".join(f' data-{k}="{str(self.prefs[k]).lower()}"' for k in ("theme", "font", "wide"))
+        bar = self.bar(path)
         script = (live(nonce, **data) if live else self.live_script(path, nonce, **data))
         doc = (f'<!doctype html><html{look} style="--size:{self.prefs["size"]}px" '
-               f'class="{preview.kind}"><meta charset="utf-8">'
-               f'<meta name="viewport" content="width=device-width">'
-               f'<title>{html.escape(path.name)}</title>{self.style("page.css")}'
-               f'<main>{body}</main>{script}{extra}')
+               f'class="{preview.kind}{" shared" if bar else ""}"><meta charset="utf-8">'
+               f'<meta name="viewport" content="width=device-width,viewport-fit=cover">'
+               f'<title>{html.escape(path.name)}</title>{FAVICON}{self.style("page.css")}'
+               f'{bar}<main>{body}</main>{script}{extra}')
         # Only our own scripts run on rendered pages, never one inside the file,
         # so it is safe to let links open as ordinary tabs.
         self.send(doc, "text/html; charset=utf-8",
                   f"default-src 'none'; img-src * data: blob:; media-src *; font-src {self.base}~peek/; "
                   f"style-src 'unsafe-inline' {self.base}~peek/; script-src 'nonce-{nonce}'; "
-                  f"connect-src {self.base}~peek/ blob: data:; {SANDBOX} allow-popups-to-escape-sandbox")
+                  f"connect-src {self.base}~peek/ blob: data:; {SANDBOX} allow-popups-to-escape-sandbox "
+                  "allow-downloads")
 
     def changes(self):
         """Uncommitted changes, without the files that are never served."""
@@ -222,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
         theme = self.prefs["theme"]
         doc = (f'<!doctype html><html lang="en" data-theme="{theme}"><meta charset="utf-8">'
                f'<meta name="viewport" content="width=device-width">'
-               f'<title>{html.escape(config["title"])} · peek</title>{self.style("app.css")}'
+               f'<title>{html.escape(config["title"])} · peek</title>{FAVICON}{self.style("app.css")}'
                f'<div id="root" data-config="{html.escape(json.dumps(config))}"></div>'
                f'<script type="module" src="{self.base}~peek/app.js" nonce="{nonce}"></script>')
         self.send(doc, "text/html; charset=utf-8",
@@ -242,6 +269,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send(json.dumps({"digest": digest}) if digest == known else
                   f'{{"digest":"{digest}",{data[1:]}', "application/json")
 
+    @staticmethod
+    def is_asset(name):
+        return name in ASSETS
+
     def internal(self, name, query):
         """URLs under ~peek/: assets, the tree and file versions."""
         if name in ASSETS:
@@ -252,6 +283,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.data(name)
         if name.startswith("chunk/"):
             return self.chunk(name)
+        if name == "share":
+            return self.send(json.dumps(self.hub.state()), "application/json")
         rel = parse_qs(query).get("path", [""])[0]
         if name == "diff":
             return self.diff_page(rel)
@@ -324,23 +357,28 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return render_code(path) or Preview(media.render_binary(ctx), "binary")
 
+    @property
+    def opened(self):
+        """A page being opened gets a preview; an <img>, <link> or <script> gets raw bytes."""
+        return self.headers.get("Sec-Fetch-Dest", "document") in ("document", "iframe")
+
+    def redirect(self, url):
+        self.send_response(301)
+        self.send_header("Location", url)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def preview(self, url, path):
-        # A page being opened gets a preview; an <img>, <link> or <script> gets raw bytes.
-        dest = self.headers.get("Sec-Fetch-Dest", "document")
-        opened = dest in ("document", "iframe")
         ext = path.suffix.lower()
         if path.is_dir():
             if not url.path.endswith("/"):
-                self.send_response(301)
-                self.send_header("Location", url.path + "/")
-                self.send_header("Content-Length", "0")
-                return self.end_headers()
-            if dest == "document":
+                return self.redirect(url.path + "/")
+            if self.headers.get("Sec-Fetch-Dest", "document") == "document":
                 return self.shell(path)
             return self.page(path, render_dir(path, path == self.root))
         query = parse_qs(url.query)
         download = "download" in query
-        if opened and "raw" not in query and not download:
+        if self.opened and "raw" not in query and not download:
             if ext in (".html", ".htm"):
                 return self.send(path.read_bytes() + self.live_script(path).encode(),
                                  "text/html; charset=utf-8", None if self.trust else SANDBOX)
@@ -351,18 +389,31 @@ class Handler(BaseHTTPRequestHandler):
         self.send_file(path, None if ext == ".pdf" or self.trust else SANDBOX, download=download)
 
     def do_POST(self):
-        """The app saves its preferences. Pages in the preview have no such origin."""
+        """Requests from the app itself. Pages in the preview have no such origin."""
         self.started, self.close_connection = False, True
         length = self.headers.get("Content-Length", "")
-        if (self.path != f"/{self.token}/~peek/prefs" or not length.isdigit() or int(length) > 4096
+        actions = {f"/{self.token}/~peek/prefs": self.save_prefs, f"/{self.token}/~peek/share": self.act}
+        if (self.path not in actions or not length.isdigit() or int(length) > 4096
                 or self.headers.get("Origin") != f"http://{self.headers.get('Host')}"):
             return self.send_error(404)
         try:
-            self.prefs.update(preferences.clean(json.loads(self.rfile.read(int(length)))))
+            data = json.loads(self.rfile.read(int(length)))
         except ValueError:
             return self.send_error(400)
+        actions[self.path](data)
+
+    def save_prefs(self, data):
+        self.prefs.update(preferences.clean(data))
         preferences.save(self.prefs)
         self.send("", "text/plain")
+
+    def act(self, data):
+        from .share import act
+        try:
+            result = act(self.hub, self.resolve, data)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            result = {"error": str(e) or "That did not work"}
+        self.send(json.dumps(result), "application/json")
 
     def do_GET(self):
         self.started = False
@@ -386,13 +437,30 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(500, "Could not read file")
 
 
+class LazyHub:
+    """Loads sharing the first time it is used, so peek itself starts sooner."""
+
+    def __init__(self, *args):
+        self._args, self._hub, self._lock = args, None, threading.Lock()
+
+    def __getattr__(self, name):
+        if name == "close" and not self._hub:
+            return lambda: None
+        with self._lock:
+            if not self._hub:
+                from .share import Hub
+                self._hub = Hub(*self._args)
+        return getattr(self._hub, name)
+
+
 def make_server(target, port=0, trust=False, show_all=False, start_changes=False):
     target = Path(target).resolve()
     root = target if target.is_dir() else target.parent
     handler = type("BoundHandler", (Handler,), {
         "root": root, "token": secrets.token_urlsafe(12),
         "trust": trust, "show_all": show_all, "start_changes": start_changes,
-        "secret": secrets.token_bytes(32), "cache": RenderCache(), "prefs": preferences.load()})
+        "secret": secrets.token_bytes(32), "cache": RenderCache(), "prefs": preferences.load(),
+        "hub": LazyHub(show_all, root.name)})
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     rel = "" if target.is_dir() else quote(target.name)
     return server, f"http://127.0.0.1:{server.server_address[1]}/{handler.token}/{rel}"

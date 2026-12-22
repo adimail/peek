@@ -1,6 +1,8 @@
 """Renderers turn a file into a Preview. To support a new type, add one here."""
 import html
+import os
 import re
+import time
 from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import quote
@@ -15,6 +17,7 @@ from pygments.formatters import HtmlFormatter
 from pygments.lexers import get_lexer_by_name
 from pygments.util import ClassNotFound
 
+from .media import human
 from .stream import Stream, code_chunks, csv_chunks, is_text
 from .tree import BLOCKED
 
@@ -158,12 +161,27 @@ RENDERERS = {".md": render_markdown, ".markdown": render_markdown,
              ".csv": render_csv, ".tsv": render_csv}
 
 
-def render_dir(path, is_root):
-    items = sorted((p for p in path.iterdir() if p.name not in BLOCKED),
-                   key=lambda p: (not p.is_dir(), p.name.lower()))
-    up = "" if is_root else '<li><a class="dir" href="../">..</a></li>'
+def _when(modified):
+    return time.strftime("%-d %b %Y" if os.name != "nt" else "%d %b %Y", time.localtime(modified))
+
+
+def render_dir(path, is_root, names=None):
+    """Folder contents; only `names`, if given."""
+    rows = []
+    for p in path.iterdir():
+        if p.name in BLOCKED or (names is not None and p.name not in names):
+            continue
+        try:
+            stat = p.stat()
+        except OSError:
+            continue  # a broken link
+        rows.append((not p.is_dir(), p.name.lower(), p.name, stat))
+    up = "" if is_root else '<li><a class="folder" href="../"><span>..</span></a></li>'
     links = "".join(
-        f'<li><a{" class=dir" if p.is_dir() else ""} href="{quote(p.name, errors="replace")}'
-        f'{"/" if p.is_dir() else ""}">{html.escape(p.name)}</a></li>' for p in items)
-    return Preview(f'<article class="markdown-body listing"><h1>{html.escape(path.name)}</h1>'
-                   f'<ul>{up}{links}</ul></article>', "dir")
+        f'<li><a class="{"file" if is_file else "folder"}" href="{quote(name, errors="replace")}'
+        f'{"" if is_file else "/"}"><span>{html.escape(name)}</span>'
+        f'<small>{human(stat.st_size) if is_file else ""}</small><time>{_when(stat.st_mtime)}</time></a></li>'
+        for is_file, _, name, stat in sorted(rows, key=lambda r: r[:3]))
+    nothing = "" if rows else '<p class="empty">This folder is empty.</p>'
+    return Preview(f'<article class="listing"><h1>{html.escape(path.name)}</h1>'
+                   f'<ul>{up}{links}</ul>{nothing}</article>', "dir")

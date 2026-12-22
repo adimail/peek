@@ -3,7 +3,8 @@ import json
 import os
 from pathlib import Path
 
-DEFAULTS = {"theme": "system", "font": "serif", "size": 17, "width": 280, "closed": False}
+DEFAULTS = {"theme": "system", "font": "serif", "size": 17, "width": 280, "closed": False,
+            "wide": False}
 CHOICES = {"theme": ("system", "light", "dark"), "font": ("serif", "sans", "mono")}
 RANGES = {"size": (13, 24), "width": (180, 640)}
 
@@ -22,7 +23,7 @@ def clean(data):
         elif key in RANGES and type(value) in (int, float):
             low, high = RANGES[key]
             out[key] = int(min(max(value, low), high))
-        elif key == "closed" and isinstance(value, bool):
+        elif key in ("closed", "wide") and isinstance(value, bool):
             out[key] = value
     return out
 
