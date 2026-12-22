@@ -2,7 +2,7 @@ import {createContext, useContext, useEffect, useRef} from "react";
 import type {RefCallback} from "react";
 
 /** Every element that the moving drawing needs to find, by name. */
-export type Role = "over" | "under" | "space" | "top" | "shot" | "stage" | "ground" | "hero" | "screen"
+export type Role = "over" | "under" | "space" | "top" | "shot" | "stage" | "ground" | "hero" | "count" | "screen"
   | "dot" | "eye" | "figure" | "window" | "code" | "phone" | "net" | "play" | "last";
 /** When words come in (from, to) and go (from, to), in steps of the scroll. */
 export type Cue = [number, number, number, number];

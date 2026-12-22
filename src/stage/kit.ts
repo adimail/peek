@@ -19,6 +19,8 @@ const modules = CODE.flatMap((row, y) => [...parseInt(row, 16).toString(2).padSt
 export const N = modules.length; // as many dots as the code has dark squares
 export const INK = "#17211d", SLATE = "#8fa39c", PAPER = "#f4f5f4";
 export const TAU = Math.PI * 2;
+export const TONES = [INK, SLATE, "#0b7a5b", "#1f5ee0"];
+export function random(seed: number) { return () => (seed = seed * 16807 % 2147483647) / 2147483647; }
 
 export const clamp = (x: number, a = 0, b = 1) => Math.min(Math.max(x, a), b);
 export const mix = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -123,19 +125,181 @@ export function trail(ctx: Ctx, at: Path, t: number, length: number, a = .5, {wi
   ctx.globalAlpha = 1;
 }
 
-/** The outline of an eye. open: 0 shut, 1 open. */
-export function lids(ctx: Ctx, x: number, y: number, w: number, open: number) {
-  const h = w * .62 * open;
+/* The eye */
+
+/** How far up the upper lid is, and how far down the lower one. The upper one does most of the moving. */
+export const lidEdges = (open: number, low = .3): [number, number] => [mix(-low, 1, open), mix(low, .84, open)];
+/** The outline of an eye. open: 0 shut, 1 open. low: how far down the lids meet. */
+export function lids(ctx: Ctx, x: number, y: number, w: number, open: number, low = .3) {
+  const [up, down] = lidEdges(open, low).map(v => v * w * .62 * 1.22);
   ctx.beginPath(); ctx.moveTo(x - w, y);
-  ctx.bezierCurveTo(x - w * .52, y - h * 1.22, x + w * .52, y - h * 1.22, x + w, y);
-  ctx.bezierCurveTo(x + w * .52, y + h * 1.22, x - w * .52, y + h * 1.22, x - w, y);
+  ctx.bezierCurveTo(x - w * .52, y - up, x + w * .52, y - up, x + w, y);
+  ctx.bezierCurveTo(x + w * .52, y + down, x - w * .52, y + down, x - w, y);
   ctx.closePath();
+}
+
+export interface Eye extends Point {
+  /** Half its width. */ w: number; open: number; low?: number; /** Where it looks. */ iris: Point; /** The iris and the pupil. */ R: number; r: number;
+  /** How far the iris has grown, and the lashes. */ grown: number; lash: number; t: number; alpha?: number;
+}
+const strand = random(23), FIBRES = Array.from({length: 190}, (_, i) => ({a: (i + strand() * .8) / 190 * TAU, from: strand(), to: strand(), bend: strand() - .5, late: strand(), kind: strand()}));
+
+/** The white and the iris: everything behind the pupil. */
+export function eyeBack(ctx: Ctx, {x, y, w, open, low, iris, R, r, grown, t, alpha: a = 1}: Eye) {
+  if (a <= 0 || open <= .01) return;
+  const h = w * .62, {x: X, y: Y} = iris;
+  ctx.save(); ctx.globalAlpha *= a; lids(ctx, x, y, w, open, low); ctx.clip();
+  const white = ctx.createRadialGradient(x, y, w * .2, x, y, w); white.addColorStop(0, "#fff"); white.addColorStop(.7, "#f6f9f8"); white.addColorStop(1, "#d3deda");
+  ctx.fillStyle = white; ctx.fillRect(x - w, y - h * 1.4, w * 2, h * 2.8);
+  if (grown > 0) {
+    const size = R * out(grown), disc = ctx.createRadialGradient(X, Y, r * .6, X, Y, size);
+    disc.addColorStop(0, "#effcf6"); disc.addColorStop(.3, "#a5ecd0"); disc.addColorStop(.62, "#2bb488"); disc.addColorStop(.9, "#0a7759"); disc.addColorStop(1, "#053f30");
+    ctx.fillStyle = "rgba(9,70,54,.13)"; circle(ctx, X, Y, size * 1.07); ctx.fill();
+    ctx.fillStyle = disc; circle(ctx, X, Y, size); ctx.fill();
+    // Fibres, reaching out from the pupil one after another and never quite still
+    ctx.lineCap = "round";
+    for (const [k, color, width, see] of [[0, "#03382a", .011, .5], [1, "#ffffff", .0085, .62], [2, "#7df0c6", .012, .8], [3, "#1c62e6", .0095, .6]] as const) {
+      ctx.beginPath();
+      for (const f of FIBRES) {
+        if ((f.kind < .36 ? 0 : f.kind < .7 ? 1 : f.kind < .9 ? 2 : 3) !== k) continue;
+        const own = io(clamp(grown * 1.7 - f.late * .7)); if (!own) continue;
+        const from = r * (.96 + f.from * .5), to = mix(from, R * (.66 + .3 * f.to + .02 * Math.sin(t * 1.3 + f.late * 20)), own), mid = f.a + f.bend * .16 + Math.sin(t * .8 + f.a * 3) * .012;
+        ctx.moveTo(X + Math.cos(f.a) * from, Y + Math.sin(f.a) * from);
+        ctx.quadraticCurveTo(X + Math.cos(mid) * (from + to) / 2, Y + Math.sin(mid) * (from + to) / 2, X + Math.cos(f.a) * to, Y + Math.sin(f.a) * to);
+      }
+      ctx.strokeStyle = color; ctx.lineWidth = R * width; ctx.globalAlpha = a * see; ctx.stroke();
+    }
+    ctx.globalAlpha = a * grown; ctx.strokeStyle = "#04352a"; ctx.lineWidth = R * .035; circle(ctx, X, Y, size * .985); ctx.stroke();
+  }
+  // The upper lid throws a little shade
+  const top = y - h * .915 * lidEdges(open, low)[0], shade = ctx.createLinearGradient(0, top, 0, top + h * .75);
+  shade.addColorStop(0, "rgba(6,48,36,.42)"); shade.addColorStop(.35, "rgba(6,48,36,.12)"); shade.addColorStop(1, "rgba(6,48,36,0)");
+  ctx.globalAlpha = a; ctx.fillStyle = shade; ctx.fillRect(x - w, y - h * 1.4, w * 2, h * 2.8);
+  ctx.restore();
+}
+
+/** The light in the pupil, the lids and the lashes: everything in front. drawn: how much of the outline is there. */
+export function eyeFront(ctx: Ctx, {x, y, w, open, low, iris, r, lash, t, alpha: a = 1}: Eye, drawn = 1, color = "#fff") {
+  if (a <= 0) return;
+  const h = w * .62, [top] = lidEdges(open, low);
+  ctx.save(); ctx.globalAlpha *= a; const full = ctx.globalAlpha; ctx.lineCap = "round"; ctx.strokeStyle = ctx.fillStyle = color;
+  if (open > .02 && lash > 0) {
+    ctx.save(); lids(ctx, x, y, w, open, low); ctx.clip(); ctx.fillStyle = "#fff";
+    ctx.globalAlpha = full * .92 * lash; ctx.beginPath(); ctx.ellipse(iris.x - r * .36, iris.y - r * .42, r * .24, r * .15, -.7, 0, TAU); ctx.fill();
+    ctx.globalAlpha = full * .5 * lash; circle(ctx, iris.x + r * .4, iris.y + r * .44, r * .07); ctx.fill(); ctx.restore();
+  }
+  // Lashes swing down with the lid
+  ctx.globalAlpha = full; ctx.lineWidth = w * .0085; ctx.beginPath();
+  const LASHES = 17, up = clamp((top + .3) / 1.3, 0, 1.15);
+  for (let i = 0; i < LASHES; i++) {
+    const s = mix(-.84, .9, i / (LASHES - 1)), own = back(clamp(lash * 1.9 - i / LASHES * .9)); if (own <= 0) continue;
+    const bx = x + w * (1.14 * s - .14 * s ** 3), by = y - .915 * (1 - s * s) * h * top, fan = s * .95 + Math.sin(t * 1.1 + i) * .012, long = w * (.085 + .055 * (1 - Math.abs(s - .25))) * own;
+    const dx = Math.sin(fan) * long, dy = mix(.8, -Math.cos(fan), up) * long;
+    ctx.moveTo(bx, by); ctx.quadraticCurveTo(bx + dx * .3, by + dy * .75, bx + dx * 1.15, by + dy);
+  }
+  ctx.stroke();
+  // The fold above
+  const fold = smooth(clamp(lash * 1.4 - .3)), lift = h * (1.22 * Math.max(top, .25) + .42);
+  ctx.globalAlpha = full * .55 * fold; ctx.lineWidth = w * .006; ctx.beginPath(); ctx.moveTo(x - w * .93, y - h * .3); ctx.bezierCurveTo(x - w * .5, y - lift, x + w * .5, y - lift, x + w * .95, y - h * .26); ctx.stroke();
+  if (drawn > 0) { ctx.globalAlpha = full; ctx.lineWidth = w * .0125; ctx.setLineDash([drawn * w * 5.4, w * 40]); lids(ctx, x, y, w, open, low); ctx.stroke(); ctx.setLineDash([]); }
+  ctx.restore();
+}
+
+/** Marks that turn around the eye, as on a lens. */
+export function dial(ctx: Ctx, x: number, y: number, R: number, turn: number, a: number, color = "#fff") {
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.strokeStyle = color; ctx.lineCap = "butt";
+  for (const [side, from] of [[0, -Math.PI / 2], [1, Math.PI / 2]] as const) {
+    const wide = 1.02 * smooth(clamp(a * 1.4 - .2));
+    ctx.lineWidth = Math.max(1, R * .004); circle(ctx, x, y, R, from - wide, from + wide); ctx.stroke(); circle(ctx, x, y, R * 1.12, from - wide * .62, from + wide * .62); ctx.stroke();
+    ctx.beginPath();
+    for (let i = -40; i < 40; i++) { // ticks slide along the arc
+      const s = (i + ((turn * 9) % 1)) / 40 * 1.1; if (Math.abs(s) > wide) continue;
+      const b = from + s, major = (((i - Math.floor(turn * 9)) % 5) + 5) % 5 === 0, long = R * (major ? .05 : .025);
+      ctx.moveTo(x + Math.cos(b) * R, y + Math.sin(b) * R); ctx.lineTo(x + Math.cos(b) * (R + long), y + Math.sin(b) * (R + long));
+    }
+    ctx.stroke();
+    const s = from + Math.sin(turn * 1.7 + side * 2) * wide * .9;
+    ball(ctx, x + Math.cos(s) * R * 1.12, y + Math.sin(s) * R * 1.12, R * .026, side ? BLUE : GREEN);
+  }
+  ctx.restore();
+}
+
+/* A room full of balls, some of them out of focus */
+
+export const STONE: Tone = {core: "#5f7a70", hi: "#eef5f2", side: "#9db4ab"};
+const sprites = new Map<string, OffscreenCanvas>();
+/** A ball with soft edges. soft: 0 sharp, 1 very blurred. */
+export function orb(ctx: Ctx, x: number, y: number, r: number, tone: Tone, soft: number, a = 1) {
+  if (r < .5 || a <= 0) return;
+  const step = Math.round(clamp(soft) * 8) / 8, key = tone.core + step;
+  let made = sprites.get(key);
+  if (!made) {
+    made = new OffscreenCanvas(320, 320); const c = made.getContext("2d")!;
+    ball(c, 160, 160, 156, tone);
+    if (step) { const g = c.createRadialGradient(160, 160, 158 * (1 - step), 160, 160, 158); for (let i = 0; i <= 6; i++) g.addColorStop(i / 6, `rgba(0,0,0,${1 - smooth(i / 6)})`); c.globalCompositeOperation = "destination-in"; c.fillStyle = g; c.fillRect(0, 0, 320, 320); }
+    sprites.set(key, made);
+  }
+  const R = r * 160 / 156 * (1 + step * .45);
+  ctx.save(); ctx.globalAlpha *= a; ctx.drawImage(made, x - R, y - R, R * 2, R * 2); ctx.restore();
+}
+const seeds = random(77), CROWD = Array.from({length: 19}, (_, i) => ({a: i * 2.399963 + seeds() * .5, d: .72 + seeds() * .5, z: seeds() ** 1.3 * 1500 - 860, r: 12 + seeds() ** 2 * 44, tone: [GREEN, BLUE, STONE, GREEN, STONE][i % 5], v: .6 + seeds() * .8, late: seeds()})).sort((a, b) => a.z - b.z);
+/** They drift around the middle, until all of them rush into one place. behind: for those further away than the page. */
+export function swarm(front: Ctx, behind: Ctx, W: number, H: number, t: number, gather: number, target: Point, {born = 1, aim = {x: 0, y: 0}, alpha: a = 1} = {}) {
+  const eye = H / 2 / .36397, scale = clamp(Math.min(W, H * 1.6) / 1400, .5, 1.4);
+  for (const o of CROWD) {
+    const k = into(part(gather, o.late * .3, .7 + o.late * .3)), angle = o.a + t * .045 * o.v + k * 4.4, s = eye / (eye - o.z * (1 - k)), wide = o.d * (1 - k);
+    if (k === 1) continue;
+    const X = mix(W / 2 + aim.x * -30 * s, target.x, k) + Math.cos(angle) * W * .5 * wide * Math.min(s, 1.25), Y = mix(H / 2 + aim.y * -20 * s, target.y, k) + Math.sin(angle) * H * .5 * wide * Math.min(s, 1.25) + Math.sin(t * .5 * o.v + o.a) * 12;
+    orb(o.z > 120 ? front : behind, X, Y, o.r * scale * s * back(clamp(born * 1.8 - o.late * .8)) * mix(1, .5, k), o.tone, clamp(o.z > 0 ? (o.z - 60) / 560 : (-o.z - 260) / 1100) * (1 - k), a * (o.z > 0 ? 1 - clamp(o.z / 1400) * .55 : 1 - clamp(-o.z / 1200) * .35));
+  }
+}
+
+/* A file with no end, as a road */
+
+const words = random(9), GAP = 96, LINES = 84, LONG = LINES * GAP, BALL_AT = 960;
+const PAGE = Array.from({length: 61}, (_, i) => {
+  const list: {x: number; w: number; color: number; late: number}[] = [], indent = [0, 1, 1, 2, 2, 1, 0][i % 7]; let x = -1050 + indent * 190;
+  if (i % 11 === 10) return list; // an empty line
+  while (x < 400 + words() * 900) { const w = 70 + words() * 260; list.push({x, w, color: words() < .07 ? 3 : words() < .15 ? 2 : words() < .36 ? 0 : 1, late: words()}); x += w + 62; }
+  return list;
+});
+const sway = (s: number) => 620 * Math.sin(s * .00046) + 170 * Math.sin(s * .0012), turning = (s: number) => .285 * Math.cos(s * .00046) + .204 * Math.cos(s * .0012);
+const hill = (s: number) => 150 * Math.sin(s * .0008 + 1) + 55 * Math.sin(s * .0019), rising = (s: number) => .12 * Math.cos(s * .0008 + 1) + .1045 * Math.cos(s * .0019);
+/** Lines rush towards you and past; those far away are still arriving. Gives back where the ball is on it. rise: 0 to 1 as it comes up, lift: 0 to 1 as it flies apart. */
+export function road(ctx: Ctx, W: number, H: number, travel: number, {rise = 1, lift = 0, hop = 0} = {}): Round & {ground: Point; s: number} {
+  const f = H / 2 / .36397, bank = turning(travel) * -.2, [bc, bs, tc, ts] = [Math.cos(bank), Math.sin(bank), Math.cos(.17), Math.sin(.17)], here = sway(travel), high = hill(travel), veer = turning(travel) * .92, climb = rising(travel) * .6;
+  const at = (d: number, across: number, up: number): [number, number, number] => {
+    const x = across + sway(travel + d) - here - veer * d, y = -350 + hill(travel + d) - high - climb * d + up - (1 - rise) * 1300, X = x * bc - y * bs, Y = x * bs + y * bc, D = Math.max(d * tc - Y * ts, 20), s = f / D;
+    return [W / 2 + X * s, H / 2 - (Y * tc + d * ts) * s, s];
+  };
+  const first = Math.floor(travel / GAP), off = travel - first * GAP;
+  ctx.save(); ctx.lineCap = "round";
+  for (let j = LINES; j >= 0; j--) {
+    const d = j * GAP - off + 170, line = PAGE[(((first + j) % 61) + 61) % 61], near = part(d, 175, 420), wave = 70 * Math.exp(-(((d - BALL_AT) / 190) ** 2)), lit = Math.abs(d - BALL_AT) < GAP * .5;
+    if (!near) continue;
+    const [, y1] = at(d - 17, 0, wave), [, y2] = at(d + 17, 0, wave), thick = Math.max(Math.abs(y1 - y2), .7);
+    for (const w of line) {
+      const landed = smooth(1 - part(d, LONG * (.36 + w.late * .2), LONG * (.62 + w.late * .38))), fly = into(clamp(lift * 1.5 - w.late * .5)), a = Math.min(near, landed) * (1 - fly);
+      if (a <= .01) continue;
+      const up = wave + (1 - landed) ** 2 * 1050 + fly * (900 + w.late * 1400), [ax, ay] = at(d, w.x + thick * .1, up), [bx, by] = at(d, w.x + w.w, up);
+      ctx.globalAlpha = a * mix(1, .35, part(d, LONG * .25, LONG * .9)); ctx.strokeStyle = lit ? "#12a57e" : TONES[w.color]; ctx.lineWidth = thick * (lit ? 1.25 : 1);
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    }
+  }
+  ctx.restore();
+  const [gx, gy] = at(BALL_AT, 0, 70), [x, y, s] = at(BALL_AT, 0, 70 + 58 + hop);
+  return {x, y, r: 58 * s, s, ground: {x: gx, y: gy}};
+}
+/** Its shadow on the page. */
+export function shadow(ctx: Ctx, x: number, y: number, r: number, height: number, a = 1) {
+  const wide = r * (1.15 + height * .7), k = a * .36 / (1 + height * 2.2); if (k <= 0) return;
+  ctx.save(); ctx.translate(x, y); ctx.scale(1, .3); const g = ctx.createRadialGradient(0, 0, 0, 0, 0, wide); g.addColorStop(0, `rgba(5,48,36,${k})`); g.addColorStop(1, "rgba(5,48,36,0)");
+  ctx.fillStyle = g; circle(ctx, 0, 0, wide); ctx.fill(); ctx.restore();
 }
 
 /* The dots. Every shape is N dots: x, y from about -1 to 1, size, and a colour. */
 
-export function random(seed: number) { return () => (seed = seed * 16807 % 2147483647) / 2147483647; }
-export const TONES = [INK, SLATE, "#0b7a5b", "#1f5ee0"];
 
 /** Rows of words. Each row: [left edge, right edge, colour, size]. */
 function written(rows: [number, number, number, number?][], top: number, gap: number, seed: number, step = .0245) {
@@ -242,7 +406,7 @@ export function dots(ctx: Ctx, from: Shape, to: Shape, m: number, t: number, box
     if (r < .12) continue;
     const path = paths[k < .5 ? p[3] : q[3]];
     const s = square * k;
-    if (s > .01) path.roundRect(x - r, y - r, r * 2, r * 2, r * (1 - s * .62));
+    if (s > .01) { const R = r * mix(1, 1.02, s); path.roundRect(x - R, y - R, R * 2, R * 2, r * (1 - s)); } // full squares, so that the code can be scanned
     else { path.moveTo(x + r, y); path.arc(x, y, r, 0, TAU); }
   }
   ctx.save(); ctx.globalAlpha *= a;

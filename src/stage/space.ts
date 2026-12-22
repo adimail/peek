@@ -10,7 +10,7 @@ import {ENDINGS} from "./timeline";
 /** Where a figure is, how big one unit in it is, and how it is turned. */
 export interface Pose extends Point { u: number; rx?: number; ry?: number; rz?: number }
 export interface Seen extends Point { z: number; /** How much bigger or smaller it looks from here. */ s: number }
-interface Dots { from: Shape; to: Shape; m: number; t: number; a: Pose; b: Pose; head?: number; grow?: number; square?: number; city?: number; flat?: number; alpha?: number; burst?: number; lid?: [number, number, number, number] }
+interface Dots { from: Shape; to: Shape; m: number; t: number; a: Pose; b: Pose; head?: number; grow?: number; square?: number; city?: number; flat?: number; alpha?: number; burst?: number; light?: boolean; /** The eye they are in: middle, half width, height, and how far the lids are open. */ lid?: [number, number, number, number, number, number] }
 
 const FOV = 40, tan = Math.tan(FOV / 360 * Math.PI);
 /** Rows of a rotation: first around x, then y, then z. */
@@ -50,7 +50,7 @@ function solid(name: Shape, t: number, head: number, into: Float32Array) {
 }
 
 const rnd = random(41), quirk = Float32Array.from({length: N * 4}, () => rnd());
-const tones = TONES.map(hex => new Color().setStyle(hex, "").toArray());
+const white = [1, 1, 1], tones = TONES.map(hex => new Color().setStyle(hex, "").toArray());
 
 const PLACE = /* glsl */`
   uniform vec2 uView; uniform float uEye;
@@ -86,6 +86,7 @@ export class Space {
     const dpr = Math.min(devicePixelRatio || 1, this.quality);
     this.W = W; this.H = H; this.eye = H / 2 / tan;
     this.renderer.setPixelRatio(dpr); this.renderer.setSize(W, H);
+    this.dust.geometry.setDrawRange(0, Math.round(clamp(W * H / 4600, 80, 300)));
     this.camera.aspect = W / H; this.camera.position.z = this.eye; this.camera.updateProjectionMatrix();
     this.shared.uView.value.set(W, H); this.shared.uEye.value = this.eye; this.shared.uDpr.value = this.renderer.getPixelRatio();
   }
@@ -99,16 +100,16 @@ export class Space {
   }
 
   /** Nothing is on stage until a scene asks for it. */
-  begin(t: number, aim: Point, scrolled: number) {
+  begin(t: number, aim: Point, scrolled: number, dust: number) {
     this.cubes.visible = this.field.visible = this.tunnel.visible = this.web.visible = false;
-    this.shared.uTime.value = t; this.shared.uAim.value.set(aim.x, aim.y); this.dust.material.uniforms.uShift.value = scrolled;
+    this.shared.uTime.value = t; this.shared.uAim.value.set(aim.x, aim.y); this.dust.material.uniforms.uShift.value = scrolled; this.dust.material.uniforms.uMuch.value = dust; this.dust.visible = dust > 0;
   }
   /** Draws everything once, unseen, so that nothing has to be prepared in the middle of the show. */
   warm() { for (const o of this.scene.children) o.visible = true; this.render(); }
   render() { this.renderer.render(this.scene, this.camera); }
 
   /** The dots, on their way from one shape to another, through the air. */
-  dots({from, to, m, t, a, b, head = 2, grow = 1, square = 0, city = 0, flat: plain = 0, alpha = 1, burst = 1, lid}: Dots) {
+  dots({from, to, m, t, a, b, head = 2, grow = 1, square = 0, city = 0, flat: plain = 0, alpha = 1, burst = 1, light = false, lid}: Dots) {
     if (alpha <= 0) return;
     const {aPos, aLook, aTone} = this.cubes.geometry.attributes, P = aPos.array, L = aLook.array, C = aTone.array;
     const A = solid(from, t, head, work[0]), B = m > 0 && to !== from ? solid(to, t, head, work[1]) : A, ma = turn(a), mb = turn(b), reach = Math.min(this.W, this.H) * .62 * burst;
@@ -120,12 +121,12 @@ export class Space {
       const spin = quirk[q + 1] * TAU + k * 2.6, wide = air * reach * (.12 + quirk[q + 2] * .5);
       P[i * 3] = mix(ax, bx, k) + Math.cos(spin) * wide; P[i * 3 + 1] = mix(ay, by, k) + Math.sin(spin) * wide * .7; P[i * 3 + 2] = mix(az, bz, k) + air * reach * (quirk[q + 3] * 1.9 - .55);
       L[q] = mix(A[j + 3] * a.u, B[j + 3] * b.u, k) * grow * (1 + air * .9); L[q + 1] = Math.max(square * k, 0); L[q + 2] = air * 5 * (quirk[q] - .5); L[q + 3] = city * (.7 + quirk[q + 1] ** 2 * 6);
-      const tone = tones[k < .5 ? A[j + 4] : B[j + 4]]; C[i * 3] = tone[0]; C[i * 3 + 1] = tone[1]; C[i * 3 + 2] = tone[2];
+      const tone = light ? white : tones[k < .5 ? A[j + 4] : B[j + 4]]; C[i * 3] = tone[0]; C[i * 3 + 1] = tone[1]; C[i * 3 + 2] = tone[2];
     }
     aPos.needsUpdate = aLook.needsUpdate = aTone.needsUpdate = true;
     const u = this.cubes.material.uniforms;
     u.uTilt.value.set(...(mb as [number, number, number, number, number, number, number, number, number])); u.uFlat.value = plain; u.uAlpha.value = alpha; u.uDeep.value = square ? 1e5 : Math.max(b.u, 1) * 1.1;
-    u.uLid.value.set(...(lid ?? [0, 0, 0, 0])); this.cubes.visible = true;
+    const [x, y, w, h, up, down] = lid ?? [0, 0, 0, 0, 0, 0]; u.uLid.value.set(x, y, w, h); u.uEdges.value.set(up, down); this.cubes.visible = true;
   }
 
   /** A circle of deep green, with one of blue opening inside it. glow: light from the far end. */
@@ -149,7 +150,7 @@ export class Space {
     this.web.visible = true;
     this.web.position.set(c.x - this.W / 2, this.H / 2 - c.y, 0); this.web.scale.setScalar(u * near);
     this.web.rotation.set(-this.shared.uAim.value.y * .14 + .12, this.shared.uTime.value * .05 + near * .9 + this.shared.uAim.value.x * .2, 0);
-    this.webLook.uGrown.value = grown; this.webLook.uClip.value.set(clip.x, clip.y, clip.r);
+    this.webLook.uGrown.value = grown; this.webLook.uWidth.value = this.W; this.webLook.uClip.value.set(clip.x, clip.y, clip.r);
   }
 
   dispose() {
@@ -164,7 +165,7 @@ export class Space {
     g.setAttribute("aAxis", new InstancedBufferAttribute(Float32Array.from({length: N * 3}, () => rnd() - .5), 3));
     const mesh = new Mesh(g, new ShaderMaterial({
       transparent: true,
-      uniforms: {...this.shared, uTilt: {value: new Matrix3()}, uFlat: {value: 0}, uAlpha: {value: 1}, uDeep: {value: 1}, uLid: {value: new Vector4()}},
+      uniforms: {...this.shared, uTilt: {value: new Matrix3()}, uFlat: {value: 0}, uAlpha: {value: 1}, uDeep: {value: 1}, uLid: {value: new Vector4()}, uEdges: {value: new Vector2()}},
       vertexShader: PLACE + /* glsl */`
         attribute vec3 aPos, aTone, aAxis; attribute vec4 aLook; uniform mat3 uTilt; varying vec3 vNormal, vTone; varying float vZ; varying vec2 vFace;
         vec3 roll(vec3 p, vec3 k, float a) { return p * cos(a) + cross(k, p) * sin(a) + k * dot(k, p) * (1. - cos(a)); }
@@ -175,11 +176,11 @@ export class Space {
           vNormal = vec3(n.x, -n.y, n.z); vTone = aTone; vZ = aPos.z; gl_Position = onStage(aPos + p);
         }`,
       fragmentShader: PIXEL + /* glsl */`
-        uniform float uFlat, uAlpha, uDeep; uniform vec4 uLid; varying vec3 vNormal, vTone; varying float vZ; varying vec2 vFace;
+        uniform float uFlat, uAlpha, uDeep; uniform vec4 uLid; uniform vec2 uEdges; varying vec3 vNormal, vTone; varying float vZ; varying vec2 vFace;
         void main() {
           if (uLid.z > 0.) { // stay between the eyelids
-            vec2 p = (here() - uLid.xy) / uLid.zw; float s = p.x / (1.14 - .14 * p.x * p.x);
-            if (abs(p.y) > .915 * (1. - s * s)) discard;
+            vec2 p = (here() - uLid.xy) / uLid.zw; float s = p.x / (1.14 - .14 * p.x * p.x), curve = .915 * (1. - s * s);
+            if (abs(p.x) > 1. || p.y < -curve * uEdges.x || p.y > curve * uEdges.y) discard;
           }
           vec3 n = normalize(vNormal); float light = dot(n, normalize(vec3(-.55, .75, .5))) * .5 + .5;
           vec3 c = mix(vTone * .66, mix(vTone, vec3(1.), .36), light * light) + pow(max(dot(n, normalize(vec3(-.4, .6, .8))), 0.), 24.) * .32;
@@ -193,10 +194,10 @@ export class Space {
 
   /** Specks at every depth, so that moving through the page feels like moving through a room. */
   private makeDust() {
-    const n = 300, g = new BufferGeometry();
+    const n = 300, g = new BufferGeometry(); g.setDrawRange(0, n);
     g.setAttribute("position", new BufferAttribute(Float32Array.from({length: n * 3}, () => rnd()), 3));
     const points = new Points(g, new ShaderMaterial({
-      transparent: true, depthWrite: false, uniforms: {...this.shared, uShift: {value: 0}},
+      transparent: true, depthWrite: false, uniforms: {...this.shared, uShift: {value: 0}, uMuch: {value: 1}},
       vertexShader: PLACE + /* glsl */`
         uniform float uShift, uDpr, uTime; uniform vec2 uAim; varying float vSoft;
         void main() {
@@ -205,8 +206,8 @@ export class Space {
           vSoft = smoothstep(60., uEye * .6, z); gl_Position = onStage(vec3(uView * .5 + p, z)); gl_PointSize = mix(3.2, 6.5, fract(position.x * 91.)) * s * uDpr * (1. + vSoft * 1.6);
         }`,
       fragmentShader: /* glsl */`
-        varying float vSoft;
-        void main() { float r = length(gl_PointCoord - .5) * 2.; gl_FragColor = vec4(.56, .64, .61, (1. - smoothstep(mix(.8, .1, vSoft), 1., r)) * mix(.46, .11, vSoft)); }`}));
+        varying float vSoft; uniform float uMuch;
+        void main() { float r = length(gl_PointCoord - .5) * 2.; gl_FragColor = vec4(.56, .64, .61, (1. - smoothstep(mix(.8, .1, vSoft), 1., r)) * mix(.46, .11, vSoft) * uMuch); }`}));
     points.frustumCulled = false; points.renderOrder = 1;
     return points;
   }
@@ -276,7 +277,7 @@ export class Space {
     return group;
   }
 
-  private webLook = {...this.shared, uGrown: {value: 0}, uClip: {value: new Vector3()}};
+  private webLook = {...this.shared, uGrown: {value: 0}, uWidth: {value: 1}, uClip: {value: new Vector3()}};
   private makeWeb() {
     const nodes = [[0, 0, 0]], far = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
     for (let tries = 0; nodes.length < 74 && tries < 4000; tries++) {
@@ -286,9 +287,9 @@ export class Space {
     const links = new Map<string, [number, number]>();
     nodes.forEach((p, i) => nodes.map((_, j) => j).filter(j => j !== i).sort((a, b) => far(p, nodes[a]) - far(p, nodes[b])).slice(0, i ? 3 : 6).forEach(j => links.set([i, j].sort().join(), [i, j])));
     const group = new Group(), base = {transparent: true, depthTest: false, depthWrite: false, uniforms: this.webLook};
-    const clip = PIXEL + "uniform vec3 uClip; float hold() { vec2 p = here(); if (distance(p, uClip.xy) > uClip.z) discard; return 1. - .88 * smoothstep(.6, .76, p.y / uView.y); }"; // quieter behind the words
+    const clip = PIXEL + "uniform vec3 uClip; float hold() { vec2 p = here(); if (distance(p, uClip.xy) > uClip.z) discard; return (1. - .88 * smoothstep(.6, .76, p.y / uView.y)) * mix(.12, 1., smoothstep(50., 110., p.y)); }"; // quieter behind the words
     const add = (o: Points | LineSegments) => { o.frustumCulled = false; o.renderOrder = 7; group.add(o); };
-    const show = "uniform float uGrown, uEye, uDpr, uTime; float shown(vec3 p) { return smoothstep(length(p) * .42, length(p) * .42 + .16, uGrown); } float depth(vec4 v) { return smoothstep(-uEye * 2.4, -uEye * .9, v.z) * (1. - smoothstep(-uEye * .2, -uEye * .06, v.z)); }";
+    const show = "uniform float uGrown, uEye, uDpr, uTime, uWidth; float shown(vec3 p) { return smoothstep(length(p) * .42, length(p) * .42 + .16, uGrown); } float depth(vec4 v) { return smoothstep(-uEye * 2.4, -uEye * .9, v.z) * (1. - smoothstep(-uEye * .2, -uEye * .06, v.z)); }";
 
     const lines = [...links.values()].flatMap(([i, j]) => [...nodes[i], ...nodes[j]]);
     const wire = new BufferGeometry(); wire.setAttribute("position", new BufferAttribute(new Float32Array(lines), 3));
@@ -300,7 +301,7 @@ export class Space {
     spots.setAttribute("aSize", new BufferAttribute(Float32Array.from(nodes.slice(1), () => .5 + rnd() ** 2 * 1.1), 1));
     add(new Points(spots, new ShaderMaterial({...base, blending: AdditiveBlending,
       vertexShader: show + /* glsl */`attribute float aSize; varying float vA;
-        void main() { vec4 v = modelViewMatrix * vec4(position, 1.); vA = shown(position) * depth(v); gl_Position = projectionMatrix * v; gl_PointSize = min(aSize * 74. * uEye / -v.z * (.9 + .1 * sin(uTime * 1.6 + position.x * 9.)), 300.) * uDpr; }`,
+        void main() { vec4 v = modelViewMatrix * vec4(position, 1.); vA = shown(position) * depth(v); gl_Position = projectionMatrix * v; gl_PointSize = min(aSize * mix(34., 74., smoothstep(380., 1200., uWidth)) * uEye / -v.z * (.9 + .1 * sin(uTime * 1.6 + position.x * 9.)), 300.) * uDpr; }`,
       fragmentShader: clip + "varying float vA; void main() { float r = length(gl_PointCoord - .5) * 2.; gl_FragColor = vec4(1., 1., 1., ((1. - smoothstep(.22, .26, r)) + pow(max(1. - r, 0.), 2.) * .55) * vA * hold()); }"})));
 
     // Something on its way along every line

@@ -19,9 +19,9 @@ export function Film() {
     <section className="film" id="film" ref={section}>
       <div className="screen" ref={cast?.as("screen")} data-playing={playing || undefined}>
         <video ref={video} src={BASE + "peek.mp4"} poster={BASE + "poster.jpg"} preload="none" playsInline controls={playing}
-               width={1920} height={1080} onEnded={ended} aria-label="A 44 second film about peek"/>
+               width={1920} height={1080} onEnded={ended} aria-label="A 48 second film about peek"/>
         {!playing && (
-          <button type="button" className="play" ref={cast?.as("play")} onClick={play} aria-label="Play the film, 44 seconds, with sound">
+          <button type="button" className="play" ref={cast?.as("play")} onClick={play} aria-label="Play the film, 48 seconds, with sound">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.500 5.500v13l10-6.500z" fill="#fff"/></svg>
           </button>)}
       </div>

@@ -1,5 +1,6 @@
 import {Say, useCast} from "../stage/cast";
-import {ball, dots, lids, INK} from "../stage/kit";
+import {ball, dots, eyeBack, eyeFront} from "../stage/kit";
+import type {Eye as Look} from "../stage/kit";
 import {Still} from "../ui/Still";
 
 export function Eye() {
@@ -7,9 +8,8 @@ export function Eye() {
   return (
     <section className="scene eye">
       <Still draw={(ctx, w, h) => {
-        dots(ctx, "iris", "iris", 0, 0, {x: w / 2, y: h / 2, u: h * .46});
-        ball(ctx, w / 2, h / 2, h * .16);
-        lids(ctx, w / 2, h / 2, w * .42, 1); ctx.strokeStyle = INK; ctx.lineWidth = 1.4; ctx.stroke();
+        const c = {x: w / 2, y: h * .55}, half = w * .46, eye: Look = {...c, w: half, open: 1, iris: c, R: half * .465, r: half * .18, grown: 1, lash: 1, t: 0};
+        eyeBack(ctx, eye); dots(ctx, "iris", "iris", 0, 0, {...c, u: half * .54}, {light: true}); ball(ctx, c.x, c.y, eye.r); eyeFront(ctx, eye, 1, "#8fa39c");
       }}/>
       <h2 aria-label="Look inside">
         <Say as="span" cue={[1.32, 1.6, 2.36, 2.56]}>Look</Say><span className="gap" ref={cast?.as("eye")}> </span><Say as="span" cue={[1.58, 1.86, 2.36, 2.56]}>inside</Say>

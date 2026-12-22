@@ -3,6 +3,7 @@ import {Eye} from "./scenes/Eye";
 import {Folder} from "./scenes/Folder";
 import {Hero} from "./scenes/Hero";
 import {Kinds} from "./scenes/Kinds";
+import {Long} from "./scenes/Long";
 import {Network} from "./scenes/Network";
 import {Share} from "./scenes/Share";
 import {Film} from "./sections/Film";
@@ -38,7 +39,7 @@ function Page({cast}: {cast: Cast | null}) {
           <div className="shot" id="start" ref={cast?.as("shot")}>
             <div className="stage" ref={cast?.as("stage")}>
               {cast && <><div className="ground" ref={cast.as("ground")}/><canvas className="under" ref={cast.as("under")} aria-hidden="true"/><div className="space" ref={cast.as("space")} aria-hidden="true"/></>}
-              <Hero/><Eye/><Kinds/><Folder/><Share/><Network/>
+              <Hero/><Eye/><Kinds/><Folder/><Long/><Share/><Network/>
             </div>
           </div>
           <Film/>

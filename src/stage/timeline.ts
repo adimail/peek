@@ -1,7 +1,7 @@
 import type {Shape} from "./kit";
 
 /** When each scene begins, in steps of the scroll. A step is most of a screen. */
-export const DIVE = 2.55, KINDS_FROM = 4.95, LENS = 9.66, FOLDER = 10.4, SHARE = 14.16, NETWORK = 17.26, LENGTH = 19.46;
+export const DIVE = 2.55, KINDS_FROM = 4.95, LENS = 9.66, FOLDER = 10.4, ROAD = 14.16, SHARE = 16.36, NETWORK = 19.46, LENGTH = 21.66;
 
 export const KINDS: {shape: Shape; name: string; about: string}[] = [
   {shape: "text", name: "Markdown", about: "Diagrams, alerts and task lists. Copy any block, table or section with a click."},
