@@ -82,6 +82,7 @@ def render_audio(ctx):
 
 def render_image(ctx):
     return (f'<div class="stage image"><img src="{ctx.src}" alt="{ctx.name}" draggable="false">'
+            f'<div class="loader"><i></i><span>Loading image</span></div>'
             f'<div class="tools"><button data-zoom="out">−</button><output></output>'
             f'<button data-zoom="in">+</button><button data-zoom="fit">Fit</button>'
             f'<button data-zoom="one">1:1</button></div></div>')
@@ -93,7 +94,8 @@ def render_model(ctx):
             f'data-src="{ctx.data_url}{quote(ctx.path.name)}">'
             f'<div class="tools"><button id="wire">Wireframe</button><button id="grid">Grid</button>'
             f'<button id="spin">Rotate</button><button id="reset">Reset view</button></div>'
-            f'<div class="status" id="info3d">Loading model…</div></div>')
+            f'<div class="loader" id="load3d"><i></i><span>Loading model</span></div>'
+            f'<div class="status" id="info3d"></div></div>')
 
 
 def render_font(ctx):
@@ -107,9 +109,9 @@ def render_font(ctx):
 
 
 def _table(rows):
-    return "<table>" + "".join(
+    return '<div class="tablewrap"><div class="scroll"><table>' + "".join(
         "<tr>" + "".join(f"<td>{html.escape('' if c is None else str(c))}</td>" for c in row) + "</tr>"
-        for row in rows) + "</table>"
+        for row in rows) + "</table></div></div>"
 
 
 def _article(body):
@@ -173,7 +175,7 @@ def render_json(ctx):
 
 
 def render_notebook(ctx):
-    from .render import MD, _fence
+    from .render import MD, code_block
 
     notebook = json.loads(ctx.path.read_text("utf-8"))
     language = notebook.get("metadata", {}).get("language_info", {}).get("name", "python")
@@ -184,7 +186,7 @@ def render_notebook(ctx):
         if cell.get("cell_type") == "markdown":
             parts.append(MD.render(source))
             continue
-        parts.append(_fence(source, language, "") or f"<pre>{html.escape(source)}</pre>")
+        parts.append(code_block(source, language))
         for out in cell.get("outputs", []):
             data = out.get("data", {})
             image = next((t for t in ("image/png", "image/jpeg") if t in data), None)
@@ -228,5 +230,7 @@ RENDERERS = {
     **_for(render_json, "json"),
     **_for(render_notebook, "ipynb"),
 }
+# Renderers whose page fills the window instead of reading like a document.
+FULL = {render_video, render_audio, render_image, render_model}
 # Renderers that parse the whole file in memory.
 SIZE_LIMITED = {render_docx, render_xlsx, render_json, render_notebook}

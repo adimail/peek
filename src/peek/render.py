@@ -1,9 +1,8 @@
-"""Renderers turn a file into an HTML fragment. To support a new type, add one here."""
-import csv
+"""Renderers turn a file into a Preview. To support a new type, add one here."""
 import html
-import io
-import itertools
 import re
+from dataclasses import dataclass
+from typing import Optional
 from urllib.parse import quote
 
 from markdown_it import MarkdownIt
@@ -13,23 +12,61 @@ from mdit_py_plugins.front_matter import front_matter_plugin
 from mdit_py_plugins.tasklists import tasklists_plugin
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
-from pygments.lexers import get_lexer_by_name, get_lexer_for_filename
+from pygments.lexers import get_lexer_by_name
 from pygments.util import ClassNotFound
 
+from .stream import Stream, code_chunks, csv_chunks, is_text
 from .tree import BLOCKED
 
-MAX_TEXT = 2_000_000  # bigger text files are served as they are
+MAX_MARKDOWN = 3_000_000  # bigger Markdown is shown as source, which can stream
+LONG = 100_000  # from here on the browser skips laying out what is off screen
 ALERT = re.compile(r"^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(\n|$)", re.I)
 
 
-def _fence(code, lang, _attrs):
-    if lang == "mermaid":
-        return f'<pre class="mermaid">{html.escape(code)}</pre>'
+@dataclass
+class Preview:
+    body: str
+    kind: str = "doc"  # doc, code, sheet, dir, binary or full (fills the window)
+    stream: Optional[Stream] = None  # the rest of the body, for large files
+
+
+def highlighted(code, lang):
     try:
-        inner = highlight(code, get_lexer_by_name(lang), HtmlFormatter(nowrap=True))
-        return f'<pre class="highlight"><code>{inner}</code></pre>'
+        return highlight(code, get_lexer_by_name(lang), HtmlFormatter(nowrap=True))
     except ClassNotFound:
-        return ""  # fall back to plain escaped code
+        return html.escape(code)
+
+
+def code_block(code, lang=""):
+    if lang == "mermaid":
+        return (f'<div class="codeblock diagram"><button data-copy="mermaid" title="Copy diagram source">'
+                f'</button><pre class="mermaid">{html.escape(code)}</pre></div>')
+    label = f'<span class="lang">{html.escape(lang)}</span>' if lang else ""
+    return (f'<div class="codeblock">{label}<button data-copy="code" title="Copy code"></button>'
+            f'<pre class="highlight"><code>{highlighted(code, lang) if lang else html.escape(code)}'
+            f'</code></pre></div>\n')
+
+
+def _fence(_self, tokens, i, _options, _env):
+    info = tokens[i].info.strip().split(maxsplit=1)
+    return code_block(tokens[i].content, info[0] if info else "")
+
+
+def _heading_close(_self, tokens, i, _options, env):
+    """Every heading can copy its link target and its section's Markdown."""
+    lines = env.get("sections", {}).get(i)
+    button = (f'<button data-copy="section" data-from="{lines[0]}" data-to="{lines[1]}" '
+              f'title="Copy section as Markdown"></button>' if lines else "")
+    return f"{button}</{tokens[i].tag}>\n"
+
+
+def _table_open(_self, tokens, i, _options, _env):
+    return ('<div class="tablewrap"><button data-copy="table" title="Copy table"></button>'
+            '<div class="scroll"><table>\n')
+
+
+def _table_close(_self, tokens, i, _options, _env):
+    return "</table></div></div>\n"
 
 
 def _alerts(state):
@@ -46,7 +83,7 @@ def _alerts(state):
             tokens[i + 1].attrSet("data-alert", kind.title())
 
 
-MD = (MarkdownIt("commonmark", {"highlight": _fence, "linkify": True})
+MD = (MarkdownIt("commonmark", {"linkify": True})
       .enable(["table", "strikethrough", "linkify"])
       .use(front_matter_plugin)
       .use(footnote_plugin)
@@ -55,7 +92,30 @@ MD = (MarkdownIt("commonmark", {"highlight": _fence, "linkify": True})
 MD.core.ruler.before("inline", "alerts", _alerts)
 
 
+for _name, _rule in {"fence": _fence, "code_block": _fence, "heading_close": _heading_close,
+                     "table_open": _table_open, "table_close": _table_close}.items():
+    MD.add_render_rule(_name, _rule)
+
+
+def _sections(tokens, total):
+    """{index of heading_close: (first line, line after the section)}"""
+    found, open_ = {}, []
+    for i, token in enumerate(tokens):
+        if token.type != "heading_open" or token.level:
+            continue  # only top-level headings; one inside a quote has no section
+        level = int(token.tag[1])
+        while open_ and open_[-1][0] >= level:
+            _, at, start = open_.pop()
+            found[at] = (start, token.map[0])
+        open_.append((level, i + 2, token.map[0]))
+    for _, at, start in open_:
+        found[at] = (start, total)
+    return found
+
+
 def render_markdown(path):
+    if path.stat().st_size > MAX_MARKDOWN:
+        return render_code(path)
     text = path.read_text("utf-8-sig", errors="replace")
     tokens = MD.parse(text)
     toc = []
@@ -68,47 +128,42 @@ def render_markdown(path):
     front = "".join(f'<details class="front"><summary>Front matter</summary><pre>'
                     f'{html.escape(t.content)}</pre></details>'
                     for t in tokens if t.type == "front_matter")
-    body = MD.renderer.render(tokens, MD.options, {})
+    body = MD.renderer.render(tokens, MD.options,
+                              {"sections": _sections(tokens, text.count("\n") + 1)})
     nav = f'<nav class="toc"><b>On this page</b>{"".join(toc)}</nav>' if len(toc) > 2 else ""
-    return f'{nav}<article class="markdown-body">{front}{body}</article>'
+    long = " long" if len(text) > LONG else ""
+    return Preview(f'{nav}<article class="markdown-body{long}">{front}{body}</article>')
+
+
+def _streamed(chunks, before, after, kind):
+    stream = Stream(chunks)
+    first = stream.get(0)
+    if first is None:
+        return Preview('<p class="empty">This file is empty.</p>')
+    return Preview(f"{before}{first}{after}", kind, stream)
 
 
 def render_csv(path):
-    text = path.read_text("utf-8-sig", errors="replace")
-    delim = "\t" if path.suffix.lower() == ".tsv" else ","
-    rows = itertools.islice(csv.reader(io.StringIO(text), delimiter=delim), 5000)
-    body = "".join("<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in row) + "</tr>"
-                   for row in rows)
-    return f'<article class="markdown-body"><table>{body}</table></article>'
+    return _streamed(csv_chunks(path), '<table id="stream" class="sheet">', "</table>", "sheet")
+
+
+def render_code(path):
+    """Highlighted source for text files; None for anything else."""
+    if not is_text(path):
+        return None
+    return _streamed(code_chunks(path), '<div id="stream" class="source highlight">', "</div>", "code")
 
 
 RENDERERS = {".md": render_markdown, ".markdown": render_markdown,
              ".csv": render_csv, ".tsv": render_csv}
 
 
-def render_code(path):
-    """Highlighted source for text files; None for anything else."""
-    if path.stat().st_size > MAX_TEXT:
-        return None
-    data = path.read_bytes()
-    if b"\0" in data:
-        return None
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-    try:
-        lexer = get_lexer_for_filename(path.name)
-    except ClassNotFound:
-        lexer = get_lexer_by_name("text")
-    return highlight(text, lexer, HtmlFormatter(linenos="table"))
-
-
-def render_dir(path):
+def render_dir(path, is_root):
     items = sorted((p for p in path.iterdir() if p.name not in BLOCKED),
-                   key=lambda p: (p.is_file(), p.name.lower()))
+                   key=lambda p: (not p.is_dir(), p.name.lower()))
+    up = "" if is_root else '<li><a class="dir" href="../">..</a></li>'
     links = "".join(
-        f'<li><a href="{quote(p.name)}{"/" if p.is_dir() else ""}">'
-        f'{html.escape(p.name)}{"/" if p.is_dir() else ""}</a></li>' for p in items)
-    return (f'<article class="markdown-body"><h1>{html.escape(path.name)}/</h1>'
-            f'<ul><li><a href="../">..</a></li>{links}</ul></article>')
+        f'<li><a{" class=dir" if p.is_dir() else ""} href="{quote(p.name, errors="replace")}'
+        f'{"/" if p.is_dir() else ""}">{html.escape(p.name)}</a></li>' for p in items)
+    return Preview(f'<article class="markdown-body listing"><h1>{html.escape(path.name)}</h1>'
+                   f'<ul>{up}{links}</ul></article>', "dir")

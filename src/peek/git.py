@@ -53,9 +53,14 @@ def changes(folder):
     return found
 
 
-def diff(folder, paths):
-    """Staged and unstaged changes together, against the last commit."""
-    base = "HEAD" if run(folder, "rev-parse", "--verify", "-q", "HEAD") else EMPTY_TREE
+def head(folder):
+    """The last commit, or the empty tree before the first one."""
+    out = run(folder, "rev-parse", "--verify", "-q", "HEAD")
+    return out.decode().strip() if out else EMPTY_TREE
+
+
+def diff(folder, paths, base):
+    """Staged and unstaged changes together, against a commit."""
     out = run(folder, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", base, "--",
               *(f":(top,literal){p}" for p in paths))
     return (out or b"").decode("utf-8", "replace")

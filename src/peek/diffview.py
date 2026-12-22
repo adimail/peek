@@ -1,6 +1,8 @@
 """Turns git changes into HTML."""
+import hashlib
 import html
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 from . import git
 
@@ -48,13 +50,13 @@ def _new_file_rows(path):
     return [_row("add", "", i, "+" + line) for i, line in enumerate(lines, 1)]
 
 
-def file_diff(folder, rel, letter, paths):
+def file_diff(folder, rel, letter, paths, base):
     if letter == "U":
         path = (folder / rel).resolve()
         inside = folder in path.parents and path.is_file()  # not a link leading elsewhere
         rows = _new_file_rows(path) if inside else []
     else:
-        rows = _patch_rows(git.diff(folder, paths))
+        rows = _patch_rows(git.diff(folder, paths, base))
     added = sum(r.startswith('<tr class="add"') for r in rows)
     removed = sum(r.startswith('<tr class="del"') for r in rows)
     if len(rows) > MAX_LINES:
@@ -66,11 +68,26 @@ def file_diff(folder, rel, letter, paths):
             f'<span class="minus">−{removed}</span></summary>{body}</details>')
 
 
+def version(folder, changes, rel=""):
+    """Changes whenever the diff would, without working the diff out."""
+    parts = [git.head(folder)]
+    for name in [rel] if rel else sorted(changes):
+        if name in changes:
+            try:
+                stat = (folder / name).lstat()
+                parts.append((name, changes[name], stat.st_mtime_ns, stat.st_size))
+            except OSError:
+                parts.append((name, changes[name]))
+    return hashlib.sha1(repr(parts).encode("utf-8", "surrogateescape")).hexdigest()
+
+
 def render(folder, changes, rel=""):
     """Diff of one file, or of everything when rel is empty."""
     selected = [rel] if rel else sorted(changes)
-    parts = [file_diff(folder, name, *changes[name]) for name in selected[:100]
-             if name in changes]
+    names = [name for name in selected[:100] if name in changes]
+    base = git.head(folder)
+    with ThreadPoolExecutor(8) as pool:  # mostly waiting for git
+        parts = list(pool.map(lambda n: file_diff(folder, n, *changes[n], base), names))
     if len(selected) > 100:
         parts.append('<p class="empty">Showing the first 100 files.</p>')
     body = "".join(parts) or '<p class="empty">No uncommitted changes.</p>'
