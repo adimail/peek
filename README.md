@@ -1,72 +1,67 @@
 # peek
 
-Preview files from your terminal, in your browser, with live reload.
+Preview any file from your terminal, in your browser, with live reload.
+
+![peek previewing a Markdown file](docs/screenshot.png)
 
 ## Install
 
-    pipx install .        # run inside this folder
+```sh
+pipx install git+https://github.com/adimail/peek.git
+```
 
 ## Use
 
-    peek .                # file tree on the left, preview on the right
-    peek README.md        # one file, no tree
-    peek -c .             # open on the uncommitted git changes
-    peek -a .             # include git-ignored files and dependency folders
-    peek -n -p 8000 docs  # fixed port, don't open a browser
+```sh
+peek .                # a folder: files on the left, preview on the right
+peek README.md        # one file
+peek -c .             # open on the uncommitted git changes
+peek -a .             # include git-ignored files and dependency folders
+peek -n -p 8000 docs  # fixed port, don't open a browser
+```
 
-| Key        | Does                  |
-|------------|-----------------------|
-| `Ctrl/⌘ B` | Show or hide the tree |
-| `/`        | Filter files          |
+| Key | Does |
+|-----|------|
+| `⌘/Ctrl K` | Open a file by name |
+| `⌘/Ctrl B` | Show or hide the sidebar |
+| `/` | Filter the tree |
+| `↑` `↓` | Move through files and preview them |
+
+**Aa** in the toolbar sets the theme, reading font and text size.
+
+## What it shows
 
 | Files | Preview |
 |-------|---------|
-| Markdown | GitHub style, Mermaid, alerts, footnotes, task lists (no math yet) |
-| Video, audio | Custom player: seek, speed, loop, picture in picture, full screen |
-| STL, OBJ, GLB, glTF, PLY, 3MF | 3D viewer: orbit, wireframe, grid, rotate |
-| Images | Zoom and pan |
-| DOCX, XLSX | Read-only rendering (simplified layout) |
-| JSON, notebooks, CSV | Collapsible tree, cells with outputs, tables |
-| Zip and tar | List of contents |
-| Fonts | Specimen |
-| HTML, PDF | Shown by the browser |
-| Code and text | Syntax highlighting |
-| Anything else | Size and first bytes |
+| Markdown | Mermaid, alerts, footnotes, task lists (no math) |
+| Code, text, logs | Highlighted up to 2 MB; larger files stream in as you scroll |
+| CSV, TSV | Table that loads as you scroll |
+| JSON, notebooks | Collapsible tree, cells with outputs |
+| Images, video, audio | Zoom and pan, full player |
+| STL, OBJ, GLB, glTF, PLY, 3MF | 3D viewer (no Draco or KTX2) |
+| DOCX, XLSX, PDF, HTML, fonts, archives | Read-only view |
 
-Player keys: `space` play, `←`/`→` skip, `↑`/`↓` volume, `m` mute, `l` loop,
-`f` full screen, `i` picture in picture. Video formats are limited to what your
-browser can decode. Draco or KTX2 compressed glTF is not supported.
+In Markdown you can copy a code block, a table (pastes into spreadsheets), a
+diagram's source, a whole section as Markdown, or inline code with a click.
 
-## Git changes
+## Safety
 
-In a git repository, the tree marks changed files (M, A, D, R, U for untracked),
-the **Changes** tab lists them with their diffs against the last commit, and a
-changed file has a **Preview / Diff** switch. It only reads; it never stages or commits.
+peek listens only on your machine, at a random URL. Scripts in Markdown never run.
+HTML files run sandboxed; use `--trust` for your own pages that need storage or
+modules. Git is only ever read.
 
-## Notes
+## Develop
 
-- Git-ignored files are left out of the tree when the folder is in a git repository.
-- Listens only on your own machine, and each run uses a random URL.
-- Scripts inside Markdown never run. HTML files run sandboxed; if a page needs
-  localStorage, fetch or ES modules, use `--trust` (your own files only).
-- Because each run uses a new port, sidebar width is remembered between runs only
-  with a fixed `-p` port.
+The server is Python (`src/peek`), the interface is React and Vite (`frontend`).
+The built interface is committed, so installing never needs Node.
 
-## Layout
+```sh
+pip install -e .
+python -m unittest discover tests
+cd frontend && npm install && npm run build   # or: npm run dev, to rebuild on save
+```
 
-    src/peek/cli.py      command line
-    src/peek/server.py   local web server and security rules
-    src/peek/render.py   one function per file type
-    src/peek/tree.py     file tree and ignore rules
-    src/peek/git.py      read-only git queries
-    src/peek/diffview.py diff pages
-    src/peek/static/     page templates, styles, scripts
+## License
 
-## Test
-
-    pip install -e . && python -m unittest discover tests
-
-Bundles [github-markdown-css](https://github.com/sindresorhus/github-markdown-css)
-, [Mermaid](https://mermaid.js.org) and
-[three.js](https://threejs.org) (all MIT) so it works offline. To rebuild the 3D
-viewer: `cd frontend && npm install && npm run build`.
+[MIT](LICENSE). Bundled fonts and libraries keep their own licenses, in
+[`src/peek/static/vendor`](src/peek/static/vendor).
