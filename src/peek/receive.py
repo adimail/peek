@@ -77,11 +77,6 @@ def free_path(folder, name):
     raise OSError("Too many files with this name")
 
 
-def downloads_folder():
-    folder = Path.home() / "Downloads"
-    return folder if folder.is_dir() else Path.home()
-
-
 SET_TIME_BY_FD = os.utime in os.supports_fd
 
 

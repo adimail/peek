@@ -460,7 +460,7 @@ def make_server(target, port=0, trust=False, show_all=False, start_changes=False
         "root": root, "token": secrets.token_urlsafe(12),
         "trust": trust, "show_all": show_all, "start_changes": start_changes,
         "secret": secrets.token_bytes(32), "cache": RenderCache(), "prefs": preferences.load(),
-        "hub": LazyHub(show_all, root.name)})
+        "hub": LazyHub(show_all)})
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     rel = "" if target.is_dir() else quote(target.name)
     return server, f"http://127.0.0.1:{server.server_address[1]}/{handler.token}/{rel}"

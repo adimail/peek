@@ -16,7 +16,7 @@ from unittest import mock
 
 os.environ["PEEK_ADDRESS"] = "127.0.0.1"  # tests stay off the network
 
-from peek import net, receive  # noqa: E402
+from peek import receive  # noqa: E402
 from peek.archive import Zip  # noqa: E402
 from peek.receive import Download, free_path, safe_name  # noqa: E402
 from peek.server import make_server  # noqa: E402
@@ -207,39 +207,16 @@ class ShareTest(unittest.TestCase):
         (self.dir / "a.txt").touch()
         self.assertEqual(free_path(self.dir, "a.txt").name, "a (2).txt")
 
-    def test_offer(self):
-        other = Hub(label="desk")
-        other.folder = self.dst
-        self.addCleanup(other.close)
-        share, _ = self.share(self.src)
-        other.set_visible(True)
-        port = other._server.server_address[1]
-        self.hub.peers = {"p": {"id": "p", "name": "desk", "ip": "127.0.0.1", "port": port}}
-
-        self.hub.send(share.token, "p")
-        self.wait(lambda: other.state()["offers"])
-        self.assertEqual(self.hub.state()["transfers"][0]["status"], "waiting")
-        offer = other.state()["offers"][0]
-        self.assertEqual((offer["title"], offer["count"]), ("src", len(self.shared)))
-        self.assertFalse(self.dst.exists())  # nothing before the person says yes
-        other.answer(offer["id"], True)
-        self.wait(lambda: other.state()["transfers"][0]["status"] == "done")
-        self.assertEqual(tree_of(self.dst / "src"), self.shared)
-        sent = self.hub.state()["transfers"]
-        self.assertEqual([(t["status"], t["device"]) for t in sent], [("done", "desk")])
-
-        self.hub.send(share.token, "p")
-        self.wait(lambda: other.state()["offers"])
-        other.answer(other.state()["offers"][0]["id"], False)
-        self.wait(lambda: self.hub.state()["transfers"][0]["status"] == "declined")
-
-        good = {"device": "x", "title": "x", "count": 1, "size": 1, "folder": False, "token": "abcdefgh", "port": 1}
-        url = f"http://127.0.0.1:{port}/~peek/offer"
-        self.assertEqual(fetch(url, {}, json.dumps(good).encode())[0], 404)  # e.g. a web page
-        self.assertEqual(fetch(url, {"X-Peek": "1"}, json.dumps({**good, "token": "@evil/"}).encode())[0], 400)
-        other.set_visible(False)
-        with self.assertRaises(OSError):
-            fetch(url, {"X-Peek": "1"}, json.dumps(good).encode())
+    def test_network_side_takes_no_requests(self):
+        """The app's own actions must never be reachable from the network."""
+        share, link = self.share(self.src / "README.md")
+        root = link.replace(share.token + "/", "")
+        body = json.dumps({"action": "start", "path": "big.bin", "theme": "dark"}).encode()
+        for url in (link, link + "~peek/share", link + "~peek/prefs", root + "~peek/share",
+                    root + "/~peek/share", root + "~peek/offer"):
+            headers = {"Origin": root.rstrip("/"), "X-Peek": "1"}
+            self.assertEqual(fetch(url, headers, body)[0], 404, url)
+        self.assertEqual(len(self.hub.state()["shares"]), 1)
 
     def test_app_api(self):
         os.environ["XDG_CONFIG_HOME"] = str(self.dir)
@@ -260,6 +237,7 @@ class ShareTest(unittest.TestCase):
         self.assertEqual(fetch(share["links"][0]["url"])[0], 200)
         self.assertIn("error", act(action="start", path=".env")[1])
         self.assertIn("error", act(action="start", path="../dst")[1])
+        self.assertIn("error", act(action="receive", link=share["links"][0]["url"])[1])  # removed
         self.assertEqual(act(action="stop", id=share["id"])[1]["shares"], [])
 
 
@@ -291,15 +269,6 @@ class NetTest(unittest.TestCase):
         rows = qr_rows("http://192.168.1.20:47470/abcdefghjk/")
         self.assertEqual({len(r) for r in rows}, {len(rows)})
         self.assertNotIn("1", "".join(rows[:3]) + "".join(r[:3] for r in rows))
-
-    def test_beacon_answers(self):
-        beacon = net.Beacon(1234, "desk", "id-1")
-        self.addCleanup(beacon.stop)
-        found = net.find("me", 0.6)
-        if not found:
-            self.skipTest("no multicast on the loopback interface here")
-        self.assertEqual([(p["name"], p["port"]) for p in found], [("desk", 1234)])
-        self.assertEqual(net.find("id-1", 0.3), [])  # not itself
 
 
 if __name__ == "__main__":

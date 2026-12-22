@@ -13,8 +13,7 @@ import {Palette} from "./Palette";
 import {Preview} from "./Preview";
 import type {PageInfo, PreviewHandle} from "./Preview";
 import {ShareDialog} from "./ShareDialog";
-import {useSharing} from "./sharing";
-import {Offers, Transfers} from "./Transfers";
+import {busy, useSharing} from "./sharing";
 import {Tree} from "./Tree";
 
 const mac = /Mac|iP/.test(navigator.platform);
@@ -91,6 +90,8 @@ export function App() {
   const preview = useRef<PreviewHandle>(null);
   const find = useRef<HTMLInputElement>(null), app = useRef<HTMLDivElement>(null), stage = useRef<HTMLElement>(null);
   const files = useMemo(() => nodes ? listFiles(nodes) : [], [nodes]);
+  const folders = useMemo(() => nodes ? listFolders(nodes) : [], [nodes]);
+  const allOpen = useMemo(() => folders.every(f => open.has(f)), [folders, open]);
   const letters = changes ?? none;
   const here = useRef(place);
   here.current = place;
@@ -107,11 +108,11 @@ export function App() {
   /* Folders */
 
   const deep = useCallback((path: string, on: boolean) => setOpen(old => {
-    const inside = listFolders(nodes ?? []).filter(f => !path || f === path || f.startsWith(path + "/"));
+    const inside = folders.filter(f => !path || f === path || f.startsWith(path + "/"));
     const next = new Set(old);
     for (const f of inside) if (on) next.add(f); else next.delete(f);
     return next;
-  }), [nodes]);
+  }), [folders]);
 
   /* Moving between files */
 
@@ -305,8 +306,6 @@ export function App() {
   const commands: Item[] = [
     {icon: "share", label: "Share this " + (isFile ? "file" : "folder"), keys: "S", run: () => onKey("s")},
     ...(rel ? [{icon: "share", label: "Share the whole folder", run: () => setSharing(config.folder.replace(/\/$/, ""))} as Item] : []),
-    {icon: "nearby", label: share.visible ? "Stop receiving from nearby" : "Receive from nearby",
-      run: () => { act({action: "visible", on: !share.visible}).then(() => say(share.visible ? "No longer visible" : "Visible to nearby computers"), e => say(e.message)); }},
     {icon: "expand", label: "Expand all folders", run: () => deep("", true)},
     {icon: "collapse", label: "Collapse all folders", run: () => setOpen(new Set())},
     {icon: "sun", label: "Light theme", run: () => change({theme: "light"})},
@@ -325,10 +324,9 @@ export function App() {
       <aside inert={closed}>
         <header>
           <strong title={config.title}>{config.title}</strong>
-          {tab === "files" && <>
-            <Tool icon="expand" label="Expand all folders" onClick={() => deep("", true)}/>
-            <Tool icon="collapse" label="Collapse all folders" onClick={() => setOpen(new Set())}/>
-          </>}
+          {tab === "files" && folders.length > 0 && (
+            <Tool icon={allOpen ? "collapse" : "expand"} label={allOpen ? "Collapse all folders" : "Expand all folders"}
+                  onClick={() => allOpen ? setOpen(new Set()) : deep("", true)}/>)}
           <Tool icon="sidebar" label={`Hide sidebar (${mod}B)`} onClick={toggleSidebar}/>
         </header>
         {changes && (
@@ -398,9 +396,12 @@ export function App() {
             }}><Icon name="more" className="dots"/></button>
           </>}
           <Appearance prefs={prefs} onChange={change}/>
-          <Transfers state={share} act={act}/>
           {!(letter === "D" && rel) && (
-            <button className="share-button" title="Share (S)" onClick={() => onKey("s")}><Icon name="share"/><span>Share</span></button>)}
+            <button className="share-button" onClick={() => onKey("s")}
+                    title={"Share (S)" + (share.shares.length ? `\nSharing now: ${share.shares.map(s => s.name).join(", ")}` : "")}>
+              <Icon name="share"/><span>Share</span>
+              {share.shares.length > 0 && <i className={"live-dot" + (share.transfers.some(busy) ? " moving" : "")} role="img" aria-label="Sharing now"/>}
+            </button>)}
         </header>
         <Preview ref={preview} onPlace={onPlace} onOpen={go} onKey={onKey}/>
       </section>
@@ -409,7 +410,6 @@ export function App() {
       {sharing !== null && <ShareDialog path={sharing} state={share} act={act} onClose={() => setSharing(null)}/>}
       {help && <Help mod={mod} onClose={() => setHelp(false)}/>}
       {menu && <Menu menu={menu} onClose={closeMenu}/>}
-      <Offers offers={share.offers} transfers={share.transfers} ready={!!share.name} act={act}/>
       <div className={"toast" + (toast ? " show" : "")} role="status">{toast}</div>
     </div>
   );

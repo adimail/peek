@@ -6,19 +6,15 @@ behind its own random link, and stops when nothing is shared any more."""
 import bisect
 import hmac
 import html
-import http.client
 import json
 import os
 import re
 import secrets
 import socketserver
-import subprocess
-import sys
 import threading
 import time
 from http.server import ThreadingHTTPServer
 from itertools import accumulate
-from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import segno
@@ -27,14 +23,13 @@ from . import media, net
 from . import prefs as preferences
 from .archive import Zip
 from .cache import RenderCache
-from .receive import Download, Progress, downloads_folder
+from .receive import Progress
 from .render import render_dir
 from .server import Handler, send_part
 from .tree import list_files
 
 PORT = 47470  # tried first, so links and firewall rules can stay the same
 ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # easy to type from another screen
-ANSWER_TIME = 120
 SMALL = 128 * 1024
 
 
@@ -97,10 +92,10 @@ class Share:
 class Transfer:
     """Something on its way out: to a browser, or to another peek."""
 
-    def __init__(self, share, ip, device, title, total, status="running"):
+    def __init__(self, share, ip, device, title, total):
         self.id, self.share, self.ip, self.device, self.title = new_id(6), share, ip, device, title
         self.progress = Progress(total)
-        self.status, self.snapshot = status, None
+        self.status, self.snapshot = "running", None
         self.stopped = False
 
     def add(self, n):
@@ -113,7 +108,7 @@ class Transfer:
         p = self.progress
         if self.status == "running" and not p.ended and time.monotonic() - p.samples[-1][0] > 45:
             self.status = "failed"  # the other side went away
-        return {"id": self.id, "way": "out", "share": self.share.token, "device": self.device,
+        return {"id": self.id, "share": self.share.token, "device": self.device,
                 "title": self.title, "status": self.status, "done": p.done, "total": p.total,
                 "speed": round(p.speed())}
 
@@ -191,26 +186,9 @@ class ShareHandler(Handler):
                 f'<a class="download" href="{link}">{label}</a></header>')
 
     def do_POST(self):
-        """Another peek offers files. Nothing happens until the person here accepts."""
-        self.started, self.close_connection = False, True
-        length = self.headers.get("Content-Length", "")
-        # The header keeps web pages from doing this: they would have to ask first.
-        if (self.path != "/~peek/offer" or not self.hub.visible or "X-Peek" not in self.headers
-                or not length.isdigit() or int(length) > 4096):
-            return self.send_error(404)
-        try:
-            data = json.loads(self.rfile.read(int(length)))
-            offer = Offer(self.client_address[0], data)
-        except (ValueError, KeyError, TypeError):
-            return self.send_error(400)
-        if not self.hub.add_offer(offer):
-            return self.send_error(429)
-        offer.answered.wait(ANSWER_TIME)
-        self.hub.drop_offer(offer)
-        try:
-            self.send(json.dumps({"answer": offer.answer or "timeout"}), "application/json")
-        except OSError:
-            pass
+        """Nothing here takes requests that change something; those are for the app only."""
+        self.close_connection = True
+        self.send_error(404)
 
     def do_GET(self):
         self.started, self.transfer = False, None
@@ -348,34 +326,13 @@ class ShareHandler(Handler):
         flush()
 
 
-class Offer:
-    def __init__(self, ip, data):
-        token = data["token"]
-        if not isinstance(token, str) or not re.fullmatch(r"[a-z0-9]{6,20}", token):
-            raise ValueError(token)
-        self.id, self.ip = new_id(6), ip
-        self.link = f"http://{ip}:{int(data['port'])}/{token}/"  # only ever back to the sender
-        self.device, self.title = str(data["device"])[:60], str(data["title"])[:200]
-        self.count, self.size, self.folder = int(data["count"]), int(data["size"]), bool(data["folder"])
-        self.answered, self.answer = threading.Event(), ""
-
-    def info(self):
-        return {"id": self.id, "device": self.device, "ip": self.ip, "title": self.title,
-                "count": self.count, "size": self.size, "folder": self.folder}
-
-
 class Hub:
-    """Everything shared, offered, sent and received by this peek."""
+    """Everything shared by this peek, and who is downloading it."""
 
-    def __init__(self, show_all=False, label=""):
+    def __init__(self, show_all=False):
         self.show_all = show_all
-        self.name = net.computer_name()
-        self.label = f"{self.name}, {label}" if label else self.name
-        self.id = secrets.token_hex(8)
-        self.folder = downloads_folder()
-        self.visible = False
-        self.shares, self.offers, self.transfers, self.downloads, self.peers = {}, {}, [], {}, {}
-        self._server = self._beacon = None
+        self.shares, self.transfers = {}, []
+        self._server = None
         self._lock = threading.RLock()
 
     # The server that the network can reach
@@ -394,7 +351,7 @@ class Hub:
 
     def _close_if_idle(self):
         with self._lock:
-            if self._server and not self.shares and not self.visible:
+            if self._server and not self.shares:
                 server, self._server = self._server, None
                 server.shutdown()
                 server.server_close()
@@ -402,7 +359,6 @@ class Hub:
     def close(self):
         for token in list(self.shares):
             self.stop(token)
-        self.set_visible(False)
 
     # Shares
 
@@ -432,7 +388,7 @@ class Hub:
         if share:
             share.stopped = True
             for t in self.transfers:
-                if t.share is share and t.status in ("running", "waiting"):
+                if t.share is share and t.status == "running":
                     t.status = "stopped"
                     t.progress.finish()
         self._close_if_idle()
@@ -447,7 +403,7 @@ class Hub:
     def _remember(self, transfer):
         with self._lock:
             self.transfers.append(transfer)
-            finished = [t for t in self.transfers if t.status not in ("running", "waiting")]
+            finished = [t for t in self.transfers if t.status != "running"]
             for old in finished[:-12]:
                 self.transfers.remove(old)
         return transfer
@@ -464,14 +420,11 @@ class Hub:
 
     def expect(self, handler, ident, total):
         """Another peek fetched the file list, so the files are next."""
-        ip = handler.client_address[0]
-        transfer = next((t for t in reversed(self.transfers) if t.ip == ip and t.share is handler.share
-                         and t.status == "waiting"), None)
-        if not transfer:
-            device = handler.headers.get("X-Peek", "")[:60]
-            transfer = self._remember(Transfer(handler.share, ip, device if len(device) > 1 else "A computer",
-                                               handler.share.name, total))
-        transfer.snapshot, transfer.progress, transfer.status = ident, Progress(total), "running"
+        device = handler.headers.get("X-Peek", "")[:60]
+        transfer = self._remember(Transfer(handler.share, handler.client_address[0],
+                                           device if len(device) > 1 else "A computer",
+                                           handler.share.name, total))
+        transfer.snapshot = ident
         if not total:
             transfer.add(0)
 
@@ -479,123 +432,17 @@ class Hub:
         return next((t for t in reversed(self.transfers)
                      if t.snapshot == ident and t.share is handler.share), None)
 
-    def find(self):
-        found = net.find(self.id)
-        with self._lock:
-            self.peers = {p["id"]: p for p in found}
-        return [{"id": p["id"], "name": p["name"]} for p in found]
-
-    def send(self, token, peer_id):
-        share, peer = self.shares.get(token), self.peers.get(peer_id)
-        if not share or not peer:
-            raise ValueError("That computer is no longer nearby")
-        info = self.share_info(share)
-        transfer = self._remember(Transfer(share, peer["ip"], peer["name"], share.name, info["size"], "waiting"))
-        body = json.dumps({"device": self.name, "title": share.name, "count": info["count"],
-                           "size": info["size"], "folder": share.folder, "token": share.token,
-                           "port": self._open()})
-
-        def ask():
-            connection = http.client.HTTPConnection(peer["ip"], peer["port"], timeout=ANSWER_TIME + 10)
-            try:
-                connection.request("POST", "/~peek/offer", body, {"X-Peek": "1"})
-                response = connection.getresponse()
-                answer = json.loads(response.read(1000))["answer"] if response.status == 200 else "failed"
-            except (OSError, ValueError, KeyError, http.client.HTTPException):
-                answer = "failed"
-            finally:
-                connection.close()
-            if answer != "accepted" and transfer.status == "waiting":
-                transfer.status = {"declined": "declined", "timeout": "unanswered"}.get(answer, "failed")
-                transfer.progress.finish()
-
-        threading.Thread(target=ask, daemon=True).start()
-        return transfer
-
-    # Files coming in
-
-    def set_visible(self, on):
-        with self._lock:
-            if on and not self._beacon:
-                self._beacon = net.Beacon(self._open(), self.label, self.id)
-            elif not on and self._beacon:
-                self._beacon.stop()
-                self._beacon = None
-            self.visible = on
-            if not on:
-                for offer in self.offers.values():
-                    offer.answer = "declined"
-                    offer.answered.set()
-        self._close_if_idle()
-
-    def add_offer(self, offer):
-        with self._lock:
-            if len(self.offers) >= 5 or sum(o.ip == offer.ip for o in self.offers.values()) >= 2:
-                return False
-            self.offers[offer.id] = offer
-            return True
-
-    def drop_offer(self, offer):
-        with self._lock:
-            self.offers.pop(offer.id, None)
-
-    def answer(self, offer_id, accept):
-        with self._lock:
-            offer = self.offers.pop(offer_id, None)
-        if not offer:
-            raise ValueError("This offer has ended")
-        offer.answer = "accepted" if accept else "declined"
-        offer.answered.set()
-        return self.receive(offer.link, offer.device, offer.title) if accept else None
-
-    def receive(self, link, device, title=""):
-        download = Download(link, self.folder, self.name)
-        download.id, download.device, download.title = new_id(6), device, title
-        with self._lock:
-            self.downloads[download.id] = download
-            finished = [d for d in self.downloads.values() if d.progress.ended]
-            for old in finished[:-12]:
-                del self.downloads[old.id]
-        threading.Thread(target=download.run, daemon=True).start()
-        return download
-
     def cancel(self, ident):
-        if ident in self.downloads:
-            self.downloads[ident].cancel()
         for t in self.transfers:
-            if t.id == ident and t.status in ("running", "waiting"):
+            if t.id == ident and t.status == "running":
                 t.stopped, t.status = True, "stopped"
                 t.progress.finish()
 
-    def clear(self):
-        """Forgets finished transfers."""
-        with self._lock:
-            self.transfers = [t for t in self.transfers if t.status in ("running", "waiting")]
-            self.downloads = {k: d for k, d in self.downloads.items() if not d.progress.ended}
-
-    def reveal(self, ident):
-        """Shows a received file in Finder, Explorer or the file manager."""
-        download = self.downloads.get(ident)
-        if not download or not download.path or not download.path.exists():
-            raise ValueError("The file is not there any more")
-        path = str(download.path)
-        command = (["open", "-R", path] if sys.platform == "darwin" else
-                   ["explorer", "/select,", path] if os.name == "nt" else
-                   ["xdg-open", str(download.path.parent)])
-        subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
     def state(self):
         with self._lock:
-            shares, offers = list(self.shares.values()), list(self.offers.values())
-            transfers, downloads = list(self.transfers), list(self.downloads.values())
-        incoming = [{"id": d.id, "way": "in", "device": d.device, "title": d.title, "status": d.status,
-                     "error": d.error, "done": d.progress.done, "total": d.progress.total,
-                     "speed": round(d.progress.speed()), "name": d.path.name if d.path else ""}
-                    for d in downloads]
-        return {"name": self.label, "visible": self.visible, "folder": str(self.folder),
-                "shares": [{"id": s.token, "name": s.name, "folder": s.folder} for s in shares],
-                "offers": [o.info() for o in offers],
-                "transfers": incoming[::-1] + [t.info() for t in reversed(transfers)]}
+            shares, transfers = list(self.shares.values()), list(self.transfers)
+        return {"shares": [{"id": s.token, "name": s.name, "folder": s.folder} for s in shares],
+                "transfers": [t.info() for t in reversed(transfers)]}
 
 
 def act(hub, resolve, data):
@@ -609,22 +456,8 @@ def act(hub, resolve, data):
         return {**hub.share_info(share), "links": hub.links(share)}
     if action == "stop":
         hub.stop(str(data["id"]))
-    elif action == "visible":
-        hub.set_visible(bool(data["on"]))
-    elif action == "find":
-        return hub.find()
-    elif action == "send":
-        hub.send(str(data["id"]), str(data["peer"]))
-    elif action == "answer":
-        hub.answer(str(data["id"]), bool(data["accept"]))
-    elif action == "receive":
-        hub.receive(str(data["link"]).strip(), "Link", "")
     elif action == "cancel":
         hub.cancel(str(data["id"]))
-    elif action == "clear":
-        hub.clear()
-    elif action == "reveal":
-        hub.reveal(str(data["id"]))
     else:
         raise ValueError("Unknown action")
     return hub.state()
