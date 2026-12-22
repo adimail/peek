@@ -4,16 +4,29 @@ import {flushSync} from "react-dom";
 import {Appearance} from "./Appearance";
 import {FileIcon, Icon} from "./icons";
 import type {IconName} from "./icons";
-import {api, calm, config, copyText, fileUrl, listFiles, parents, pathParam, placeFromHash, placeHash, samePlace, savePrefs} from "./lib";
+import {Help} from "./Help";
+import {api, calm, config, copyText, fileUrl, listFiles, listFolders, parents, pathParam, placeFromHash, placeHash, samePlace, savePrefs} from "./lib";
 import type {Node, Place, Prefs, TreeData} from "./lib";
+import {Menu} from "./Menu";
+import type {Item, MenuAt} from "./Menu";
 import {Palette} from "./Palette";
 import {Preview} from "./Preview";
 import type {PageInfo, PreviewHandle} from "./Preview";
+import {ShareDialog} from "./ShareDialog";
+import {useSharing} from "./sharing";
+import {Offers, Transfers} from "./Transfers";
 import {Tree} from "./Tree";
 
 const mac = /Mac|iP/.test(navigator.platform);
 const mod = mac ? "⌘" : "Ctrl ";
 const none = new Map<string, string>();
+const small = matchMedia("(max-width: 760px)");
+const remembered = (): Set<string> => {
+  try { return new Set(JSON.parse(sessionStorage.getItem("open:" + config.base) ?? "[]")); } catch { return new Set(); }
+};
+
+const notText = /\.(docx|xlsx|xlsm|zip|jar|whl|tar|tgz|gz|bz2|xz|ttf|otf|woff2?|pdf|ico|exe|bin|dmg|so|dylib|dll|pyc)$/i;
+const media = /\.(png|jpe?g|gif|webp|avif|bmp|mp4|webm|mov|m4v|ogv|mkv|avi|mp3|wav|ogg|m4a|flac|aac|opus|stl|glb|3mf)$/i;
 
 /** Asks for the tree again and again, but gets an answer in full only when it changed. */
 function useTree() {
@@ -60,10 +73,18 @@ export function App() {
   const [prefs, setPrefs] = useState<Prefs>(config.prefs);
   const [place, setPlace] = useState<Place>({rel: config.start, view: "preview"});
   const [info, setInfo] = useState<PageInfo>({kind: "", size: ""});
-  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [open, setOpen] = useState(remembered);
   const [filter, setFilter] = useState("");
   const [tab, setTab] = useState<"files" | "changes">("files");
   const [palette, setPalette] = useState(false);
+  const [help, setHelp] = useState(false);
+  const [menu, setMenu] = useState<MenuAt | null>(null);
+  const [sharing, setSharing] = useState<string | null>(null);
+  const {state: share, act} = useSharing(sharing !== null);
+  // On a narrow window the sidebar is a drawer that covers the preview.
+  const [narrow, setNarrow] = useState(small.matches);
+  const [drawer, setDrawer] = useState(false);
+  const closed = narrow ? !drawer : prefs.closed;
   const [recent, setRecent] = useState<string[]>([]);
   const [copied, setCopied] = useState("");
   const [toast, setToast] = useState("");
@@ -73,6 +94,24 @@ export function App() {
   const letters = changes ?? none;
   const here = useRef(place);
   here.current = place;
+
+  useEffect(() => {
+    const change = () => setNarrow(small.matches);
+    small.addEventListener("change", change);
+    return () => small.removeEventListener("change", change);
+  }, []);
+  useEffect(() => {
+    try { sessionStorage.setItem("open:" + config.base, JSON.stringify([...open].slice(0, 5000))); } catch {}
+  }, [open]);
+
+  /* Folders */
+
+  const deep = useCallback((path: string, on: boolean) => setOpen(old => {
+    const inside = listFolders(nodes ?? []).filter(f => !path || f === path || f.startsWith(path + "/"));
+    const next = new Set(old);
+    for (const f of inside) if (on) next.add(f); else next.delete(f);
+    return next;
+  }), [nodes]);
 
   /* Moving between files */
 
@@ -90,6 +129,7 @@ export function App() {
     const same = samePlace(next, here.current);
     history[how === "push" && !same ? "pushState" : "replaceState"](null, "", placeHash(next) || location.pathname);
     settle(next);
+    setDrawer(false);
     preview.current!.show(next, {scroll});
   }, [settle]);
 
@@ -99,6 +139,7 @@ export function App() {
 
   const onPlace = useCallback((next: Place, page: PageInfo) => {
     setInfo(page);
+    if (page.kind === "dir" && next.rel) next = {...next, rel: next.rel.replace(/\/?$/, "/")};
     if (samePlace(next, here.current)) return;
     history.replaceState(null, "", placeHash(next) || location.pathname);
     settle(next);
@@ -151,16 +192,19 @@ export function App() {
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = prefs.theme;
-    preview.current!.look({theme: prefs.theme, font: prefs.font, size: prefs.size});
-  }, [prefs.theme, prefs.font, prefs.size]);
+    preview.current!.look({theme: prefs.theme, font: prefs.font, size: prefs.size, wide: prefs.wide});
+  }, [prefs.theme, prefs.font, prefs.size, prefs.wide]);
 
-  const toggleSidebar = useCallback(() => change({closed: !app.current!.classList.contains("closed")}), [change]);
+  const toggleSidebar = useCallback(() => {
+    if (small.matches) setDrawer(d => !d);
+    else change({closed: !app.current!.classList.contains("closed")});
+  }, [change]);
   // The preview takes its new width once, then glides there: one layout, not sixty.
   const wasClosed = useRef(prefs.closed);
   useLayoutEffect(() => {
     if (wasClosed.current === prefs.closed) return;
     wasClosed.current = prefs.closed;
-    if (calm) return;
+    if (calm || small.matches) return;
     const from = prefs.closed ? prefs.width : -prefs.width;
     stage.current!.animate([{transform: `translateX(${from}px)`}, {transform: "none"}],
       {duration: 320, easing: "cubic-bezier(.2,.8,.2,1)"});
@@ -189,6 +233,8 @@ export function App() {
   const onKey = useCallback((key: string) => {
     if (key === "b") toggleSidebar();
     if (key === "k") { window.focus(); setPalette(true); }
+    if (key === "?") { window.focus(); setHelp(true); }
+    if (key === "s") { window.focus(); setSharing(here.current.rel.replace(/\/$/, "")); }
     if (key === "/") {
       if (app.current!.classList.contains("closed")) flushSync(toggleSidebar);
       window.focus();
@@ -200,12 +246,14 @@ export function App() {
   useEffect(() => {
     const listen = (e: KeyboardEvent) => {
       const combo = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.key === "b" || e.key === "k");
-      const typing = (e.target as Element).closest?.("input, dialog");
-      if (combo || (e.key === "/" && !typing)) { e.preventDefault(); onKey(e.key); }
+      const typing = (e.target as Element).closest?.("input, dialog, .menu") || e.metaKey || e.ctrlKey || e.altKey;
+      if ((combo && !document.querySelector("dialog[open]")) || (["/", "?", "s"].includes(e.key) && !typing)) { e.preventDefault(); onKey(e.key); }
     };
     addEventListener("keydown", listen);
     return () => removeEventListener("keydown", listen);
   }, [onKey]);
+
+  const closeMenu = useCallback(() => setMenu(null), []);
 
   /* Copying */
 
@@ -220,25 +268,67 @@ export function App() {
     clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(""), 1500);
   };
-  const contents = () => fetch(fileUrl(place.rel) + "?raw=1").then(r => {
+  const contents = (rel: string) => fetch(fileUrl(rel) + "?raw=1").then(r => {
     if (!r.ok) throw new Error(String(r.status));
     return r.text();
   });
 
   const {rel, view} = place, letter = letters.get(rel);
   const isFile = !!rel && !rel.endsWith("/") && info.kind !== "dir";
-  const textual = ["doc", "code", "sheet", "html"].includes(info.kind) && !/\.(docx|xlsx|xlsm|zip|jar|whl|tar|tgz|gz|bz2|xz|ttf|otf|woff2?|pdf)$/i.test(rel);
-  const crumbs = rel.split("/").filter(Boolean);
+  const textual = ["doc", "code", "sheet", "html"].includes(info.kind) && !notText.test(rel);
+  const crumbs = rel.split("/").filter(Boolean), base = config.folder.split("/").filter(Boolean).length;
+  const title = crumbs.at(-1);
+  useEffect(() => { document.title = title ? `${title} · ${config.title}` : `${config.title} · peek`; }, [title]);
+
+  /* Menus and commands */
+
+  const items = (path: string, folder: boolean): (Item | null)[] => {
+    const clean = path.replace(/\/$/, ""), isFolder = folder || path.endsWith("/");
+    return [
+      {icon: "share", label: "Share", keys: path === rel ? "S" : undefined, run: () => setSharing(clean)},
+      ...(isFolder ? [
+        {icon: "folder", label: "Open folder page", run: () => openFile(clean ? clean + "/" : "")} as Item,
+        ...(folder ? [{icon: "expand", label: "Expand everything inside", run: () => deep(clean, true)} as Item,
+          {icon: "collapse", label: "Collapse everything inside", run: () => deep(clean, false)} as Item] : []),
+      ] : [
+        ...(!notText.test(path) && !media.test(path)
+          ? [{icon: "copy", label: "Copy contents", run: () => copy("contents", contents(path), "Contents copied")} as Item] : []),
+      ]),
+      {icon: "link", label: "Copy path", run: () => copy("path", clean || ".", "Path copied")},
+      null,
+      ...(path === rel ? [{icon: "reload", label: "Reload", run: () => preview.current!.show(place)} as Item] : []),
+      ...(isFolder ? [] : [
+        {icon: "open", label: "Open in new tab", run: () => window.open(fileUrl(path), "_blank", "noopener")} as Item,
+        {icon: "download", label: "Download", run: () => location.assign(fileUrl(path) + "?download=1")} as Item]),
+    ].filter((item, i, list) => item || (i > 0 && i < list.length - 1)) as (Item | null)[];
+  };
+  const commands: Item[] = [
+    {icon: "share", label: "Share this " + (isFile ? "file" : "folder"), keys: "S", run: () => onKey("s")},
+    ...(rel ? [{icon: "share", label: "Share the whole folder", run: () => setSharing(config.folder.replace(/\/$/, ""))} as Item] : []),
+    {icon: "nearby", label: share.visible ? "Stop receiving from nearby" : "Receive from nearby",
+      run: () => { act({action: "visible", on: !share.visible}).then(() => say(share.visible ? "No longer visible" : "Visible to nearby computers"), e => say(e.message)); }},
+    {icon: "expand", label: "Expand all folders", run: () => deep("", true)},
+    {icon: "collapse", label: "Collapse all folders", run: () => setOpen(new Set())},
+    {icon: "sun", label: "Light theme", run: () => change({theme: "light"})},
+    {icon: "moon", label: "Dark theme", run: () => change({theme: "dark"})},
+    {icon: "auto", label: "System theme", run: () => change({theme: "system"})},
+    {icon: "sidebar", label: "Toggle sidebar", keys: mod + "B", run: toggleSidebar},
+    {icon: "keyboard", label: "Keyboard shortcuts", keys: "?", run: () => setHelp(true)},
+  ];
   const showDiff = (path: string) => go({rel: path, view: "diff"});
   const q = filter.toLowerCase();
   const listed = [...letters].filter(([path]) => path.toLowerCase().includes(q));
 
   return (
-    <div className={"app" + (prefs.closed ? " closed" : "")} ref={app} style={{"--w": prefs.width + "px"} as object}>
-      <aside inert={prefs.closed}>
+    <div className={"app" + (closed ? " closed" : "") + (narrow ? " narrow" : "")} ref={app} style={{"--w": prefs.width + "px"} as object}>
+      {narrow && <div className="scrim" onClick={() => setDrawer(false)}/>}
+      <aside inert={closed}>
         <header>
           <strong title={config.title}>{config.title}</strong>
-          {tab === "files" && open.size > 0 && <Tool icon="collapse" label="Collapse all folders" onClick={() => setOpen(new Set())}/>}
+          {tab === "files" && <>
+            <Tool icon="expand" label="Expand all folders" onClick={() => deep("", true)}/>
+            <Tool icon="collapse" label="Collapse all folders" onClick={() => setOpen(new Set())}/>
+          </>}
           <Tool icon="sidebar" label={`Hide sidebar (${mod}B)`} onClick={toggleSidebar}/>
         </header>
         {changes && (
@@ -259,7 +349,8 @@ export function App() {
         {!nodes ? <div className="tree-bones">{[62, 48, 74, 55, 40, 68, 52].map((w, i) => <div key={i} className="bone" style={{width: w + "%"}}/>)}</div>
           : tab === "files" ? (
             <Tree nodes={nodes} open={open} setOpen={setOpen} filter={filter} current={view === "preview" ? rel : ""}
-                  changes={letters} onOpen={openFile} onHover={warm}/>
+                  changes={letters} onOpen={openFile} onHover={warm} onShare={setSharing} onDeep={deep}
+                  onMenu={(path, folder, x, y) => setMenu({x, y, items: items(path, folder)})}/>
           ) : (
             <div className="changes">
               {!letters.size && <p className="none">Nothing to commit</p>}
@@ -277,14 +368,16 @@ export function App() {
             </div>
           )}
       </aside>
-      <div className="handle" onPointerDown={drag}/>
+      <div className="handle" onPointerDown={drag} onDoubleClick={() => change({width: 280})} title="Drag to resize"/>
 
       <section ref={stage}>
         <header>
-          {prefs.closed && <Tool icon="sidebar" label={`Show sidebar (${mod}B)`} onClick={toggleSidebar}/>}
+          {closed && <Tool icon="sidebar" label={`Show sidebar (${mod}B)`} onClick={toggleSidebar}/>}
           <div className="crumbs" key={view + rel}>
-            {crumbs.length ? crumbs.map((part, i) => <span key={i} className={i === crumbs.length - 1 ? "last" : ""}>{part}</span>)
-              : <span className="last">{view === "diff" ? "All changes" : config.title}</span>}
+            {crumbs.length === base ? <span className="last">{view === "diff" ? "All changes" : config.title}</span>
+              : <button onClick={() => openFile(config.folder)}>{config.title}</button>}
+            {crumbs.slice(base).map((part, i, list) => i === list.length - 1 ? <span key={i} className="last">{part}</span>
+              : <button key={i} onClick={() => openFile(crumbs.slice(0, base + i + 1).join("/") + "/")}>{part}</button>)}
             {isFile && view === "preview" && info.size && <small>{info.size}</small>}
           </div>
           {letter && letter !== "D" && (
@@ -293,23 +386,30 @@ export function App() {
               <button aria-pressed={view === "diff"} onClick={() => showDiff(rel)}>Diff</button>
             </div>
           )}
-          <button className="search" onClick={() => setPalette(true)} title="Open a file">
+          <button className="search" onClick={() => setPalette(true)} title="Open a file or run a command">
             <Icon name="search"/><span>Open</span><kbd>{mod}K</kbd>
           </button>
           {isFile && letter !== "D" && <>
-            {textual && <Tool icon="copy" label="Copy file contents" done={copied === "contents"}
-                              onClick={() => copy("contents", contents(), "Contents copied")}/>}
-            <Tool icon="link" label="Copy path" done={copied === "path"} onClick={() => copy("path", rel, "Path copied")}/>
-            <Tool icon="reload" label="Reload" onClick={() => preview.current!.show(place)}/>
-            <Tool icon="open" label="Open in new tab" onClick={() => window.open(fileUrl(rel), "_blank", "noopener")}/>
-            <a className="tool" href={fileUrl(rel) + "?download=1"} title="Download" aria-label="Download"><Icon name="download"/></a>
+            {textual && !narrow && <Tool icon="copy" label="Copy file contents" done={copied === "contents"}
+                              onClick={() => copy("contents", contents(rel), "Contents copied")}/>}
+            <button className="tool" title="More" aria-label="More" aria-haspopup="menu" onClick={e => {
+              const r = e.currentTarget.getBoundingClientRect();
+              setMenu({x: r.right - 230, y: r.bottom + 6, items: items(rel, false).slice(1)});
+            }}><Icon name="more" className="dots"/></button>
           </>}
           <Appearance prefs={prefs} onChange={change}/>
+          <Transfers state={share} act={act}/>
+          {!(letter === "D" && rel) && (
+            <button className="share-button" title="Share (S)" onClick={() => onKey("s")}><Icon name="share"/><span>Share</span></button>)}
         </header>
         <Preview ref={preview} onPlace={onPlace} onOpen={go} onKey={onKey}/>
       </section>
 
-      {palette && <Palette files={files} recent={recent} onPick={openFile} onHover={warm} onClose={() => setPalette(false)}/>}
+      {palette && <Palette commands={commands} files={files} recent={recent} onPick={openFile} onHover={warm} onClose={() => setPalette(false)}/>}
+      {sharing !== null && <ShareDialog path={sharing} state={share} act={act} onClose={() => setSharing(null)}/>}
+      {help && <Help mod={mod} onClose={() => setHelp(false)}/>}
+      {menu && <Menu menu={menu} onClose={closeMenu}/>}
+      <Offers offers={share.offers} transfers={share.transfers} ready={!!share.name} act={act}/>
       <div className={"toast" + (toast ? " show" : "")} role="status">{toast}</div>
     </div>
   );

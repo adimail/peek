@@ -90,7 +90,18 @@ if (stage) {
     x = px - (px - x) * k; y = py - (py - y) * k;
     scale = next; fitted = false; apply();
   };
-  const show = () => { fit(); stage.classList.add("ready"); };
+  const size = stage.appendChild(document.createElement("div"));
+  size.className = "status";
+  const show = () => {
+    fit();
+    stage.classList.add("ready");
+    if (img.naturalWidth) size.textContent = `${img.naturalWidth} × ${img.naturalHeight}`;
+  };
+  addEventListener("keydown", e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const kind = {"+": "in", "=": "in", "-": "out", 0: "fit", 1: "one"}[e.key];
+    if (kind) stage.querySelector(`[data-zoom=${kind}]`).click();
+  });
   img.addEventListener("error", () => {
     const loader = stage.querySelector(".loader");
     loader.classList.add("failed");

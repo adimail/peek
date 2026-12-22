@@ -3,7 +3,7 @@
 import type {FromPage, Look, ToPage} from "../shared/messages";
 
 const script = document.currentScript as HTMLScriptElement;
-const {rel = "", version, api = "", view = "preview", kind = "html", size = "", chunks, mermaid: mermaidUrl, source: sourceUrl} = script.dataset;
+const {rel = "", version, api = "", view = "preview", kind = "html", size = "", chunks, mermaid: mermaidUrl, source: sourceUrl, every} = script.dataset;
 const nonce = script.nonce;
 const framed = window.parent !== window;
 const rendered = kind !== "html"; // one of our pages, not the user's own HTML
@@ -62,7 +62,8 @@ async function draw() {
   const dark = getComputedStyle(root).colorScheme === "dark"
     || (getComputedStyle(root).colorScheme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
   mermaid.initialize({startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "neutral",
-    fontFamily: '"Instrument Sans", system-ui, sans-serif'});
+    fontFamily: '"Instrument Sans", system-ui, sans-serif',
+    themeVariables: {edgeLabelBackground: dark ? "#121615" : "#fdfefd"}});
   for (const el of diagrams) {
     el.removeAttribute("data-processed");
     el.textContent = sources.get(el)!;
@@ -202,6 +203,7 @@ if (framed) {
       const look: Look = e.data.peekLook, repaint = root.dataset.theme !== look.theme;
       root.dataset.theme = look.theme;
       root.dataset.font = look.font;
+      root.dataset.wide = String(look.wide);
       root.style.setProperty("--size", look.size + "px");
       if (repaint && mermaidUrl) drawn = drawn.then(draw).catch(() => {});
     }
@@ -209,7 +211,7 @@ if (framed) {
   addEventListener("keydown", e => {
     const combo = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && ["b", "k"].includes(e.key);
     const typing = (e.target as Element).closest?.("input, textarea, select, [contenteditable]");
-    if (combo || (rendered && e.key === "/" && !typing)) {
+    if (combo || (rendered && kind !== "full" && ["/", "?", "s"].includes(e.key) && !typing && !e.metaKey && !e.ctrlKey && !e.altKey)) {
       e.preventDefault();
       tell({peek: "key", key: e.key});
     }
@@ -226,7 +228,7 @@ if (framed) {
 
 (async () => {
   for (;;) {
-    await sleep(view === "diff" ? 1500 : 700);
+    await sleep(+every! || (view === "diff" ? 1500 : 700));
     if (document.hidden) continue;
     try {
       const response = await fetch(api);

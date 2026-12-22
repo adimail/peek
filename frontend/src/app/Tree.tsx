@@ -17,11 +17,20 @@ interface Props {
   changes: Map<string, string>;
   onOpen: (path: string, browsing?: boolean) => void;
   onHover: (path: string) => void;
+  onShare: (path: string) => void;
+  onMenu: (path: string, folder: boolean, x: number, y: number) => void;
+  onDeep: (path: string, open: boolean) => void; // a folder and everything in it
 }
 
-export function Tree({nodes, open, setOpen, filter, current, changes, onOpen, onHover}: Props) {
+function Match({text, query}: {text: string; query: string}) {
+  const at = text.toLowerCase().indexOf(query.toLowerCase());
+  return at < 0 ? <>{text}</> : <>{text.slice(0, at)}<mark>{text.slice(at, at + query.length)}</mark>{text.slice(at + query.length)}</>;
+}
+
+export function Tree({nodes, open, setOpen, filter, current: place, changes, onOpen, onHover, onShare, onMenu, onDeep}: Props) {
   const rows = useMemo(() => flatten(nodes, open, filter), [nodes, open, filter]);
   const index = useMemo(() => new Map(rows.map((row, i) => [row.path, i])), [rows]);
+  const current = index.has(place) ? place : place.replace(/\/$/, "");
   const dirty = useMemo(() => new Set([...changes.keys()].flatMap(parents)), [changes]);
   const box = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({top: 0, height: 800});
@@ -57,11 +66,14 @@ export function Tree({nodes, open, setOpen, filter, current, changes, onOpen, on
   }, [current, index, reveal]);
 
   const timer = useRef(0);
-  const toggle = (path: string, to?: boolean) => {
+  const glide = () => {
     before.current = new Set(rows.map(r => r.path));
     setMoving(true);
     clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setMoving(false), 320);
+  };
+  const toggle = (path: string, to?: boolean) => {
+    glide();
     setOpen(old => {
       const next = new Set(old);
       if (to ?? !old.has(path)) next.add(path); else next.delete(path);
@@ -69,9 +81,10 @@ export function Tree({nodes, open, setOpen, filter, current, changes, onOpen, on
     });
   };
 
-  const activate = (row: Row) => {
+  const activate = (row: Row, deep = false) => {
     setCursor(row.path);
-    if (row.folder) { if (!filter) toggle(row.path); }
+    if (row.folder && deep) { glide(); onDeep(row.path, !row.open); }
+    else if (row.folder) { if (!filter) toggle(row.path); }
     else onOpen(row.path);
   };
 
@@ -91,6 +104,11 @@ export function Tree({nodes, open, setOpen, filter, current, changes, onOpen, on
       ArrowDown: () => go(i + 1), ArrowUp: () => go(i - 1), Home: () => go(0), End: () => go(rows.length - 1),
       Enter: () => row && activate(row), " ": () => row && activate(row),
       ArrowRight: () => row?.folder && (row.open ? go(i + 1) : toggle(row.path, true)),
+      "*": () => { if (row?.folder) { glide(); onDeep(row.path, true); } },
+      ContextMenu: () => {
+        const el = box.current!.querySelector(".row.cursor")?.getBoundingClientRect();
+        if (row && el) onMenu(row.path, row.folder, el.left + 40, el.bottom);
+      },
       ArrowLeft: () => {
         if (row?.folder && row.open && !filter) return toggle(row.path, false);
         const parent = row && index.get(parents(row.path).at(-1) ?? "");
@@ -119,12 +137,15 @@ export function Tree({nodes, open, setOpen, filter, current, changes, onOpen, on
                  aria-expanded={row.folder ? row.open : undefined} aria-selected={row.path === current}
                  className={"row" + (row.path === cursor ? " cursor" : "") + (row.path === current ? " on" : "")}
                  style={{transform: `translateY(${i * H}px)`}}
-                 onClick={() => activate(row)} onPointerEnter={() => { if (!row.folder && !row.link) onHover(row.path); }}>
+                 onClick={e => activate(row, e.altKey)}
+                 onContextMenu={e => { e.preventDefault(); setCursor(row.path); onMenu(row.path, row.folder, e.clientX, e.clientY); }} onPointerEnter={() => { if (!row.folder && !row.link) onHover(row.path); }}>
               <div className={"cell" + (isNew ? " fresh" : "")}
                    style={{paddingLeft: 8 + row.depth * 15, animationDelay: isNew ? Math.min(fresh++, 14) * 12 + "ms" : undefined}}>
                 {row.depth > 0 && <span className="guides" style={{width: row.depth * 15}}/>}
                 {row.folder ? <Icon name="chevron" className={"chevron" + (row.open ? " open" : "")}/> : <FileIcon path={row.path}/>}
-                <span className="name">{row.name}</span>
+                <span className="name">{filter ? <Match text={row.name} query={filter}/> : row.name}</span>
+                <button className="quick" tabIndex={-1} title={`Share ${row.name}`} aria-label={`Share ${row.name}`}
+                        onClick={e => { e.stopPropagation(); onShare(row.path); }}><Icon name="share"/></button>
                 {letter ? <span className={"git " + letter}>{letter}</span>
                   : row.folder && dirty.has(row.path) && <span className="dot"/>}
               </div>

@@ -1,6 +1,6 @@
 // What the app and the pages in its preview say to each other. Pages are
 // sandboxed, so messages are the only way, and the app trusts nothing in them.
-export interface Look { theme: "system" | "light" | "dark"; font: "serif" | "sans" | "mono"; size: number }
+export interface Look { theme: "system" | "light" | "dark"; font: "serif" | "sans" | "mono"; size: number; wide: boolean }
 
 export type FromPage =
   | {peek: "ready"; rel: string; view: "preview" | "diff"; kind: string; size: string}

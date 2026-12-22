@@ -80,6 +80,11 @@ export function listFiles(nodes: Node[]) {
   return files;
 }
 
+export function listFolders(nodes: Node[], parent = config.folder): string[] {
+  return nodes.flatMap(node => typeof node === "string" || !node[1] ? []
+    : [parent + node[0], ...listFolders(node[1], parent + node[0] + "/")]);
+}
+
 export const parents = (path: string) => {
   const parts = path.replace(/\/$/, "").split("/").slice(0, -1);
   return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
