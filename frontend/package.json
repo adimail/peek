@@ -1,7 +1,25 @@
 {
+  "name": "peek-frontend",
   "private": true,
+  "type": "module",
+  "license": "MIT",
   "scripts": {
-    "build": "esbuild viewer3d.src.js --bundle --minify --format=iife --legal-comments=eof --outfile=../src/peek/static/vendor/viewer3d.js"
+    "build": "tsc --noEmit && node build.mjs",
+    "dev": "node build.mjs --watch",
+    "check": "tsc --noEmit"
   },
-  "devDependencies": { "esbuild": "^0.25.0", "three": "^0.188.0" }
+  "devDependencies": {
+    "@fontsource-variable/instrument-sans": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/literata": "^5.3.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.188.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.188.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
 }

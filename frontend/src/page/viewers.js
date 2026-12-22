@@ -90,21 +90,30 @@ if (stage) {
     x = px - (px - x) * k; y = py - (py - y) * k;
     scale = next; fitted = false; apply();
   };
-  img.complete ? fit() : img.addEventListener("load", fit);
+  const show = () => { fit(); stage.classList.add("ready"); };
+  img.addEventListener("error", () => {
+    const loader = stage.querySelector(".loader");
+    loader.classList.add("failed");
+    loader.querySelector("span").textContent = "Your browser cannot show this image.";
+  });
+  img.complete && img.naturalWidth ? show() : img.addEventListener("load", show);
   new ResizeObserver(() => fitted && fit()).observe(stage);
   stage.addEventListener("wheel", e => {
     e.preventDefault();
+    stage.classList.remove("ease");
     const r = stage.getBoundingClientRect();
     zoom(Math.exp(-e.deltaY * 0.0025), e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2);
   }, {passive: false});
   img.onpointerdown = e => {
     img.setPointerCapture(e.pointerId);
+    stage.classList.remove("ease");
     const sx = e.clientX - x, sy = e.clientY - y;
     img.onpointermove = m => { x = m.clientX - sx; y = m.clientY - sy; fitted = false; apply(); };
     img.onpointerup = () => { img.onpointermove = null; };
   };
   stage.querySelector(".tools").onclick = e => {
     const kind = e.target.dataset.zoom;
+    stage.classList.add("ease"); // buttons glide, wheel and drag follow the hand
     if (kind === "in") zoom(1.4);
     if (kind === "out") zoom(1 / 1.4);
     if (kind === "fit") fit();

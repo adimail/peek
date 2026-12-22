@@ -1,4 +1,4 @@
-// Source of static/vendor/viewer3d.js. Rebuild with: npm run build (in frontend/).
+// The 3D viewer. three.js is large, so only pages with a model load this.
 import * as THREE from "three";
 import {OrbitControls} from "three/addons/controls/OrbitControls.js";
 import {STLLoader} from "three/addons/loaders/STLLoader.js";
@@ -11,7 +11,11 @@ import {ThreeMFLoader} from "three/addons/loaders/3MFLoader.js";
 const stage = document.getElementById("stage3d");
 const {src, ext, name} = stage.dataset;
 const info = document.getElementById("info3d");
-const fail = msg => { info.textContent = msg; };
+const loader = document.getElementById("load3d"), note = loader.querySelector("span");
+const fail = msg => { loader.classList.add("failed"); note.textContent = msg; };
+const progress = e => {
+  if (e.total) note.textContent = `Loading model ${Math.round(e.loaded / e.total * 100)}%`;
+};
 
 function plain() {
   return new THREE.MeshStandardMaterial({color: 0x8fa9c9, metalness: 0.15, roughness: 0.55,
@@ -20,7 +24,7 @@ function plain() {
 
 async function load() {
   if (ext === "gltf" || ext === "glb") {
-    const g = await new GLTFLoader().loadAsync(src);
+    const g = await new GLTFLoader().loadAsync(src, progress);
     return {object: g.scene, clips: g.animations};
   }
   if (ext === "obj") {
@@ -39,8 +43,8 @@ async function load() {
     if (!colored) object.traverse(o => { if (o.isMesh) o.material = plain(); });
     return {object};
   }
-  if (ext === "3mf") return {object: await new ThreeMFLoader().loadAsync(src), zUp: true};
-  const geometry = await new (ext === "stl" ? STLLoader : PLYLoader)().loadAsync(src);
+  if (ext === "3mf") return {object: await new ThreeMFLoader().loadAsync(src, progress), zUp: true};
+  const geometry = await new (ext === "stl" ? STLLoader : PLYLoader)().loadAsync(src, progress);
   if (ext === "ply" && !geometry.index) {
     return {object: new THREE.Points(geometry, new THREE.PointsMaterial(
       {size: 1.5, sizeAttenuation: false, vertexColors: !!geometry.attributes.color})), zUp: true};
