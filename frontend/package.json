@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "esbuild viewer3d.src.js --bundle --minify --format=iife --legal-comments=eof --outfile=../src/peek/static/vendor/viewer3d.js"
+  },
+  "devDependencies": { "esbuild": "^0.25.0", "three": "^0.188.0" }
+}

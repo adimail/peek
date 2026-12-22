@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>{{title}} · peek</title>
+{{style}}
+<aside>
+  <header>
+    <strong title="{{title}}">{{title}}</strong>
+    <button id="fold" title="Collapse all folders" aria-label="Collapse all folders">⊟</button>
+    <button id="hide" title="Hide sidebar (Ctrl/⌘ B)" aria-label="Hide sidebar">«</button>
+  </header>
+  <div id="tabs" hidden>
+    <button id="tab-files" class="on">Files</button>
+    <button id="tab-changes">Changes <span id="count"></span></button>
+  </div>
+  <input id="find" type="search" placeholder="Filter files  ( / )" autocomplete="off">
+  <div id="tree"></div>
+  <div id="changes" hidden></div>
+</aside>
+<div id="drag"></div>
+<section>
+  <header>
+    <button id="show" title="Show sidebar (Ctrl/⌘ B)" aria-label="Show sidebar">☰</button>
+    <span id="crumbs"></span>
+    <span id="modes" hidden><button id="m-preview">Preview</button><button id="m-diff">Diff</button></span>
+    <span id="actions">
+      <button id="a-copy" title="Copy path" aria-label="Copy path"><svg viewBox="0 0 24 24"><path d="M9 9h11v11H9zM5 15H4V4h11v1"/></svg></button>
+      <button id="a-reload" title="Reload preview" aria-label="Reload preview"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2 6M20 5v6h-6"/></svg></button>
+      <button id="a-raw" title="Open in new tab" aria-label="Open in new tab"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/></svg></button>
+      <a id="a-down" title="Download" aria-label="Download"><svg viewBox="0 0 24 24"><path d="M12 4v11m-5-5l5 5 5-5M5 20h14"/></svg></a>
+    </span>
+  </header>
+  <div id="progress"></div>
+  <iframe name="view" src="{{start}}" allow="fullscreen *; picture-in-picture *"></iframe>
+</section>
+{{script}}
