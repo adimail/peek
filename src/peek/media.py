@@ -88,7 +88,7 @@ def _player(ctx, tag):
     return Preview(
         f'<div class="player {tag}" tabindex="0">{art}'
         f'<{tag} src="{ctx.src}" preload="metadata" playsinline></{tag}>'
-        f'<p class="nope" hidden>Your browser cannot play this format.</p>'
+        f'<p class="nope" hidden>Your browser can\'t play this format. Download it to open it in another app.</p>'
         f'<div class="bar"><input class="seek" type="range" min="0" max="1000" value="0" aria-label="Seek">'
         f'<div class="row">{button("play", "Play or pause (space)", "play", "pause")}'
         f'<span class="time">0:00 / 0:00</span><span class="gap"></span>'
@@ -330,7 +330,7 @@ def render_binary(ctx, problem=""):
     stream = FileStream(read, 0)
     with ctx.path.open("rb") as f:
         what = describe(f.read(4096))
-    note = f'<p class="problem">Could not preview this file: {html.escape(problem)}</p>' if problem else ""
+    note = f'<p class="problem">Couldn\'t preview this file: {html.escape(problem)}</p>' if problem else ""
     return Preview(f"<header><h2>{ctx.name}</h2><p>{human(ctx.path.stat().st_size)}{f' · {what}' if what else ''}</p>"
                    f'{note}</header><pre><div id="stream">{stream.get(0) or ""}</div></pre>', "hex", stream)
 

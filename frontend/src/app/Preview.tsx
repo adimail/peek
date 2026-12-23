@@ -1,17 +1,20 @@
-// Each file opens in a fresh frame behind the current one and fades in when it
-// is ready, so there is never a blank page between two files.
+// Each file opens in a fresh frame behind the current one and takes its place once
+// it is painted, so there is never a blank page between two files, and no wait either.
 import {forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState} from "react";
 import type {FromPage, Look} from "../shared/messages";
-import {config, placeUrl} from "./lib";
+import {fileIcon} from "./icons";
+import {alive, brief, config, keep, kept, placeUrl} from "./lib";
 import type {Place} from "./lib";
 
-interface Frame { id: number; place: Place; url: string; scroll: number; quiet: boolean }
-export interface PageInfo { kind: string; size: string }
+interface Frame { id: number; place: Place; url: string; scroll: number; quiet: boolean; ready?: boolean }
+export interface PageInfo { kind: string; size: string; edited: number }
 export interface PreviewHandle {
   show: (place: Place, options?: {scroll?: number; quiet?: boolean}) => void;
   look: (look: Look) => void;
 }
 interface Props {
+  gone: boolean;                                   // peek has stopped
+  onLost: () => void;                              // a page did not come, as peek has stopped
   onPlace: (place: Place, info: PageInfo) => void; // a page announced itself
   onOpen: (place: Place) => void;                  // a link was followed
   onKey: (key: string) => void;
@@ -20,12 +23,22 @@ interface Props {
 
 let count = 0;
 
-export const Preview = forwardRef<PreviewHandle, Props>(function Preview({onPlace, onOpen, onKey, onChanged}, ref) {
+/** What the grey shapes of a page on its way look like, so that nothing jumps when it comes. */
+function shape({rel, view}: Place) {
+  if (view === "diff") return "code";
+  if (!rel || rel.endsWith("/")) return "list";
+  const icon = fileIcon(rel);
+  return icon === "code" || icon === "archive" || icon === "file" ? "code" : icon === "table" ? "sheet" : icon === "text" ? "doc" : "whole";
+}
+const sizes: Record<string, number> = {list: 9, code: 18, sheet: 14, doc: 6, whole: 0};
+
+export const Preview = forwardRef<PreviewHandle, Props>(function Preview({gone, onLost, onPlace, onOpen, onKey, onChanged}, ref) {
   const [frames, setFrames] = useState<Frame[]>([]);
   const [live, setLive] = useState(0);
   const [slow, setSlow] = useState(false);
+  const [lost, setLost] = useState(0); // the frame that could not be loaded
   const elements = useRef(new Map<number, HTMLIFrameElement>());
-  const scrolls = useRef(new Map<string, number>());
+  const scrolls = useRef(new Map<string, number>(kept("scrolls", [])));
   const look = useRef<Look>(config.prefs);
   const state = useRef({frames, live});
   state.current = {frames, live};
@@ -37,7 +50,7 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({onPlac
     if (id === live || frames.at(-1)?.id !== id) return;
     state.current.live = id;
     setLive(id);
-    setTimeout(() => setFrames(old => old.filter(f => f.id >= id)), 260);
+    setTimeout(() => setFrames(old => old.filter(f => f.id >= id)), 60);
   }, []);
 
   const show = useCallback<PreviewHandle["show"]>((place, {scroll, quiet = false} = {}) => {
@@ -55,11 +68,24 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({onPlac
     },
   }), [show]);
 
+  /** A browser shows its own error page when nobody answers. This keeps it out of sight. */
+  const check = useCallback(async (id: number) => {
+    const there = await alive();
+    if (!there && state.current.frames.at(-1)?.id === id && state.current.live !== id) { setLost(id); onLost(); }
+    return there;
+  }, [onLost]);
+
   useEffect(() => {
     if (!waiting) return setSlow(false);
-    const timer = setTimeout(() => setSlow(true), live ? 350 : 60);
+    const timer = setTimeout(() => { setSlow(true); check(newest.id); }, live ? 350 : 60);
     return () => clearTimeout(timer);
-  }, [waiting, newest?.id, live]);
+  }, [waiting, newest?.id, live, check]);
+
+  // peek answers again, after the computer slept for example, so open what could not be opened.
+  useEffect(() => {
+    const missed = state.current.frames.at(-1);
+    if (!gone && lost && missed?.id === lost) show(missed.place);
+  }, [gone, lost, show]);
 
   useEffect(() => {
     const listen = (e: MessageEvent<FromPage>) => {
@@ -78,14 +104,20 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({onPlac
         // Another tab may have changed the saved look since this app started.
         (e.source as Window).postMessage({peekLook: look.current}, "*");
         frame.place = place; // links inside HTML files navigate the frame itself
-        onPlace(place, {kind: String(message.kind), size: String(message.size)});
+        frame.ready = true;
+        onPlace(place, {kind: String(message.kind), size: String(message.size), edited: Number(message.edited) || 0});
         if (frame.id === live) return;
-        if (!frame.scroll) return reveal(frame.id);
+        if (!frame.scroll) return void setTimeout(() => reveal(frame.id), 150); // "painted" comes sooner
         (e.source as Window).postMessage({peekScroll: frame.scroll}, "*");
         setTimeout(() => reveal(frame.id), 1200); // never wait for long
-      } else if (message.peek === "settled") reveal(frame.id);
+      } else if (message.peek === "settled" || (message.peek === "painted" && !frame.scroll)) reveal(frame.id);
       else if (frame.id !== live) return;
-      else if (message.peek === "scroll") scrolls.current.set(placeUrl({...frame.place, hash: ""}), Number(message.y) || 0);
+      else if (message.peek === "scroll") {
+        const url = placeUrl({...frame.place, hash: ""}), all = scrolls.current;
+        all.delete(url); // the newest go last
+        all.set(url, Number(message.y) || 0);
+        keep("scrolls", [...all].slice(-200));
+      }
       else if (message.peek === "changed") { onChanged(); show({...frame.place, hash: ""}, {scroll: Number(message.y) || 0, quiet: true}); }
       else if (message.peek === "key") { if (ours || message.key === "b" || message.key === "k") onKey(message.key); }
       else if (message.peek === "open") {
@@ -102,7 +134,8 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({onPlac
     return () => removeEventListener("message", listen);
   }, [onPlace, onOpen, onKey, onChanged, reveal, show]);
 
-  const name = newest?.place.rel.split("/").filter(Boolean).pop();
+  const name = brief(newest?.place.rel.split("/").filter(Boolean).pop() ?? "");
+  const failed = !!lost && newest?.id === lost, bones = newest ? shape(newest.place) : "doc";
   return (
     <div className="preview">
       {frames.map(frame => (
@@ -111,15 +144,15 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({onPlac
                 ref={el => { if (el) elements.current.set(frame.id, el); else elements.current.delete(frame.id); }}
                 className={(frame.id <= live ? "live" : "") + (frame.quiet ? " quiet" : "")}
                 // Pages of ours announce themselves sooner; this is for PDFs and the like.
-                onLoad={() => setTimeout(() => reveal(frame.id), frame.scroll ? 1200 : 30)}/>
+                onLoad={() => setTimeout(async () => { if (!frame.ready && await check(frame.id)) reveal(frame.id); }, 30)}/>
       ))}
-      <div className={"progress" + (waiting && !newest.quiet ? " on" : "")}/>
-      <div className={"waiting" + (slow && !newest?.quiet ? " on" : "")} aria-hidden={!slow}>
-        <div className="bones">
-          <div className="bone title"/><div className="bone"/><div className="bone"/><div className="bone short"/>
-          <div className="bone block"/><div className="bone"/><div className="bone short"/>
-          <p role="status">{slow && name ? `Opening ${name}` : ""}</p>
-        </div>
+      <div className={"progress" + (waiting && !failed && !newest.quiet ? " on" : "")}/>
+      <div className={"waiting" + (failed || (slow && !newest?.quiet) ? " on" : "")} aria-hidden={!slow && !failed}>
+        {failed ? <p className="lost">Couldn’t open {name || config.title}, because peek has stopped.</p> : (
+          <div className={"bones as-" + bones}>
+            {Array.from({length: sizes[bones] + 1}, (_, i) => <div key={i} className="bone"/>)}
+            <p role="status">{slow && name ? `Opening ${name}` : ""}</p>
+          </div>)}
       </div>
     </div>
   );

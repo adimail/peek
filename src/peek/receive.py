@@ -91,7 +91,7 @@ class Download:
         url = urlsplit(link if "://" in link else "http://" + link)
         token = url.path.strip("/").split("/")[0]
         if url.scheme != "http" or not url.hostname or not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", token):
-            raise ValueError("That does not look like a peek link")
+            raise ValueError("That doesn't look like a peek link")
         self.host, self.port, self.token = url.hostname, url.port or 80, token
         self.folder, self.own_name = Path(folder), own_name
         self.progress = Progress()
@@ -132,7 +132,7 @@ class Download:
             connection.request("GET", f"/{self.token}/~peek/manifest", headers=self._headers())
             response = connection.getresponse()
             if response.status != 200:
-                raise ValueError("Nothing is shared at this link any more")
+                raise ValueError("This isn't being shared any more. Ask for a new link.")
             data = response.read(256_000_001)
             if len(data) > 256_000_000:
                 raise ValueError("Too many files")

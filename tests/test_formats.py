@@ -225,7 +225,7 @@ class ServedFormatsTest(unittest.TestCase):
         (self.root / "b.sqlite").write_bytes(b"SQLite format 3\0" + b"\xff" * 5000)
         _, url = self.serve()
         self.assertEqual(fetch(url + "a.pptx", **DOCUMENT)[0], 200)
-        self.assertIn(b"Could not preview this file", fetch(url + "b.sqlite", **DOCUMENT)[1])
+        self.assertIn(b"Couldn't preview this file", fetch(url + "b.sqlite", **DOCUMENT)[1])
 
 
 if __name__ == "__main__":

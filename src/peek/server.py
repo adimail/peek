@@ -42,7 +42,8 @@ TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".
          ".cjs": "text/javascript", ".css": "text/css", ".json": "application/json",
          ".svg": "image/svg+xml", ".wasm": "application/wasm", ".pdf": "application/pdf"}
 MODULES = {"viewer3d.js", "picture.js", "drawing.js", "table.js"}  # these load parts of themselves later
-PROBLEMS = {404: "This file is not here any more.", 403: "This address is not for peek."}
+PROBLEMS = {404: "This file isn't here any more. It may have been moved, renamed or deleted.",
+            403: "peek doesn't answer at this address. Use the link from your terminal."}
 
 
 FAVICON = ('<link rel="icon" href="data:image/svg+xml,'
@@ -52,12 +53,13 @@ FAVICON = ('<link rel="icon" href="data:image/svg+xml,'
 
 
 def version(path):
-    """Changes whenever the file (or, for HTML, a sibling asset) changes."""
+    """Changes whenever the file (or a sibling asset of HTML, or anything right in a folder) changes."""
     newest = path.stat().st_mtime_ns
-    if path.suffix.lower() in (".html", ".htm"):
-        with os.scandir(path.parent) as near:
+    folder = path.is_dir()  # its page shows when each file was edited
+    if folder or path.suffix.lower() in (".html", ".htm"):
+        with os.scandir(path if folder else path.parent) as near:
             for entry in islice(near, 2000):
-                if entry.name.endswith((".css", ".js")):
+                if entry.name.endswith((".css", ".js")) or (folder and not secret(entry.name)):
                     try:
                         newest = max(newest, entry.stat().st_mtime_ns)
                     except OSError:
@@ -128,10 +130,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_error(self, code, message=None, explain=None):
         """A plain page that also looks right in the dark."""
-        text = message or PROBLEMS.get(code, "That did not work.")
+        text = message or PROBLEMS.get(code, "That didn't work. Go back and try again.")
         # In the app, look again now and then: the file may come back.
         again = ("<meta http-equiv=refresh content=2>"
                  if code == 404 and self.headers.get("Sec-Fetch-Dest") == "iframe" else "")
+        if again and not message:
+            text += " If it comes back, it opens here by itself."
         body = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
                 f"{again}<title>peek</title><style>:root{{color-scheme:light dark}}body{{font:17px/1.5 system-ui;"
                 "display:grid;place-content:center;min-height:90vh;text-align:center;padding:24px}</style>"
@@ -262,8 +266,9 @@ class Handler(BaseHTTPRequestHandler):
         """Reloads the page on change and tells the tree which file is open."""
         rel = path.relative_to(self.root).as_posix()
         rel = "" if rel == "." else rel
-        return self.script("page.js", nonce, rel=rel, version=version(path),
-                           size="" if path.is_dir() else media.human(path.stat().st_size),
+        stat = path.stat()
+        return self.script("page.js", nonce, rel=rel, version=version(path), edited=str(int(stat.st_mtime)),
+                           size="" if path.is_dir() else media.human(stat.st_size),
                            api=f"{self.base}~peek/version?path={quote(rel, errors='surrogateescape')}", **data)
 
     def chunk_url(self, path):
@@ -336,7 +341,7 @@ class Handler(BaseHTTPRequestHandler):
                        if p.name.lower() == "readme.md" and p.is_file()), "")
         config = {"base": f"/{self.token}/", "folder": rel, "title": path.name or str(path),
                   "start": rel + readme, "changes": self.start_changes, "prefs": self.prefs,
-                  "key": self.sign("page")}
+                  "key": self.sign("page"), "root": str(self.root)}
         theme = self.prefs["theme"]
         doc = (f'<!doctype html><html lang="en" data-theme="{theme}"><meta charset="utf-8">'
                f'<meta name="viewport" content="width=device-width">'
@@ -448,7 +453,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 preview = kind(ctx)
                 if damage and preview.body.startswith("<article"):  # say why this is only second best
-                    preview.body = preview.body.replace(">", f'><p class="problem">Could not preview this fully: {html.escape(damage)}</p>', 1)
+                    preview.body = preview.body.replace(">", f'><p class="problem">Couldn\'t preview this fully: {html.escape(damage)}</p>', 1)
                 return preview
             except media.Unfit as e:  # not what its name says, or too large
                 problem = problem or str(e)
@@ -527,7 +532,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             result = act(self.hub, self.resolve, data)
         except (OSError, ValueError, KeyError, TypeError) as e:
-            result = {"error": str(e) or "That did not work"}
+            result = {"error": str(e) or "That didn't work"}
         self.send(json.dumps(result), "application/json")
 
     def foreign(self):
@@ -552,11 +557,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.started:  # too late for an error page
                 self.close_connection = True
             else:
-                self.send_error(500, "This file could not be read.")
+                self.send_error(500, "Couldn't read this file. Check that you are allowed to open it, then try again.")
 
     def answer(self, url, token, rel):
         if not secrets.compare_digest(token.encode(), self.token.encode()):
-            return self.send_error(404, "Nothing is here.")
+            return self.send_error(404, "This link is from an earlier run of peek. Use the newest one from your terminal.")
         if rel.startswith("~peek/"):
             return self.internal(rel[len("~peek/"):], url.query)
         path = self.resolve(unquote(rel, errors="surrogateescape"))

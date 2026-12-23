@@ -36,6 +36,7 @@
   --plum:light-dark(#8a3fb5,#d3a2f5);
   --teal:light-dark(#0c7489,#6fd3e3);
 
+  --press:light-dark(#cddad4,#2a3531); /* under a finger or a held mouse button */
   --out:cubic-bezier(.2,.8,.2,1);
   --spring:linear(0,.32 9%,.72 20%,.96 31%,1.035 41%,1.045 48%,1.02 62%,1 80%,1);
 }

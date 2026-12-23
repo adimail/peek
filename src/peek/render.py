@@ -216,10 +216,10 @@ def render_dir(path, is_root, names=None):
     links = up + [
         f'<li><a class="{"file" if is_file else "folder"}" href="{quote(name, errors="surrogateescape")}'
         f'{"" if is_file else "/"}"><span>{html.escape(name)}</span>'
-        f'<small>{human(stat.st_size) if is_file else ""}</small><time>{_when(stat.st_mtime)}</time></a></li>'
+        f'<small>{human(stat.st_size) if is_file else ""}</small><time data-at="{int(stat.st_mtime)}">{_when(stat.st_mtime)}</time></a></li>'
         for is_file, _, name, stat in sorted(rows, key=lambda r: r[:3])]
     lists = "".join(f'<ul class="part" style="--n:{len(links[i:i + 100])}">{"".join(links[i:i + 100])}</ul>'
                     for i in range(0, len(links), 100))
-    nothing = "" if rows else '<p class="empty">This folder is empty.</p>'
+    nothing = "" if rows else '<p class="empty">Nothing in here yet. Files show up as soon as you add them.</p>'
     return Preview(f'<article class="listing"><h1>{html.escape(path.name)}</h1>'
                    f'{lists}{nothing}</article>', "dir")

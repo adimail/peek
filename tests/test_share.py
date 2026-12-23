@@ -4,6 +4,7 @@ import os
 import random
 import re
 import shutil
+import socket
 import tempfile
 import threading
 import time
@@ -20,7 +21,7 @@ from peek import receive  # noqa: E402
 from peek.archive import Zip  # noqa: E402
 from peek.receive import Download, free_path, safe_name  # noqa: E402
 from peek.server import make_server  # noqa: E402
-from peek.share import Hub, qr_rows  # noqa: E402
+from peek.share import PORT, Hub, qr_rows  # noqa: E402
 
 PHONE = {"Accept": "text/html,*/*", "User-Agent": "Mozilla/5.0 (iPhone)"}
 
@@ -143,6 +144,26 @@ class ShareTest(unittest.TestCase):
         with self.assertRaises(OSError):  # the port is closed again
             http.client.HTTPConnection("127.0.0.1", port, timeout=2).request("GET", "/")
         self.assertFalse(Download(link, self.dst).run())
+
+    def test_stopping_can_be_undone(self):
+        with socket.socket() as other:  # something else has the usual port
+            try:
+                other.bind(("127.0.0.1", PORT))
+                other.listen()
+            except OSError:
+                pass  # it has already
+            share, link = self.share(self.src)
+        self.hub.stop(share.token)
+        self.hub.resume(share.token)
+        self.assertEqual(fetch(link)[0], 200)  # whoever has the link need not get a new one
+        self.assertTrue(share.stopped)  # downloads that were broken off stay so
+        self.hub.stop(share.token)
+        shutil.rmtree(self.src)
+        with self.assertRaises(ValueError):
+            self.hub.resume(share.token)
+        with self.assertRaises(ValueError):
+            self.hub.resume("made-up")
+        self.assertFalse(self.hub.shares)
 
     def test_stopping_breaks_off_transfers(self):
         with (self.src / "huge.bin").open("wb") as f:

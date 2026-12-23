@@ -9,6 +9,7 @@ export interface Config {
   changes: boolean;
   prefs: Prefs;
   key: string;     // our own pages know it too
+  root: string;    // the served folder, as the computer calls it
 }
 export type View = "preview" | "diff";
 /** What the preview shows. rel is relative to the served folder; "" is the folder itself. */
@@ -20,7 +21,40 @@ export interface Row { path: string; name: string; depth: number; folder: boolea
 
 export const config: Config = JSON.parse(document.getElementById("root")!.dataset.config!);
 export const api = config.base + "~peek/";
-export const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+export const calm = () => still.matches; // it can change while peek is open
+
+/** Is peek still there? */
+export const alive = () => fetch(api + "version?path=", {signal: AbortSignal.timeout(4000)}).then(r => r.ok, () => false);
+
+/* What a reload of the tab should not lose. */
+export function keep(name: string, value: unknown) {
+  try { sessionStorage.setItem(name + ":" + config.base, JSON.stringify(value)); } catch {}
+}
+export function kept<T>(name: string, otherwise: T): T {
+  try { return JSON.parse(sessionStorage.getItem(name + ":" + config.base)!) ?? otherwise; } catch { return otherwise; }
+}
+
+/** Long names lose their middle, so the ending stays. */
+export const brief = (name: string, most = 44) => name.length <= most ? name : `${name.slice(0, most - 16)}…${name.slice(-14)}`;
+
+/** The command that opens this folder again. */
+export const command = (() => {
+  const windows = /^[A-Z]:/i.test(config.root), cut = windows ? "\\" : "/";
+  const path = [config.root.replace(/[\\/]$/, ""), ...config.folder.split("/").filter(Boolean)].join(cut) || cut;
+  return "peek " + (/^[\w./:\\-]+$/.test(path) ? path : windows ? `"${path}"` : `'${path.replaceAll("'", "'\\''")}'`);
+})();
+
+/** What someone means. Pasted paths come with quotes, backslashes, a line number, or the whole way from the disk. */
+export function tidy(query: string) {
+  let q = query.trim().replace(/^(["'`])(.+)\1$/, "$2");
+  if (q.startsWith("file://")) try { q = decodeURIComponent(q.slice(7)); } catch {}
+  q = q.replace(/\\ /g, " ").replace(/\\/g, "/").replace(/^(.+\.\w+):\d+(:\d+)?$/, "$1");
+  const root = config.root.replace(/\\/g, "/").replace(/\/$/, "") + "/", home = /^\/(Users|home)\/[^/]+\//.exec(root)?.[0];
+  if (q.startsWith("~/") && home) q = home + q.slice(2);
+  if (q.toLowerCase().startsWith(root.toLowerCase())) q = q.slice(root.length);
+  return q.replace(/^\.?\//, "").toLowerCase();
+}
 
 // On Linux a name can hold bytes that are not text. Python hands them over as \udc80 to \udcff.
 const encode = (s: string) => Array.from(s, c => /^[\udc80-\udcff]$/.test(c) ? "%" + (c.charCodeAt(0) & 255).toString(16)
@@ -40,32 +74,33 @@ export function placeFromHash(hash: string): Place | null {
   return text.startsWith("diff:") ? {rel: text.slice(5), view: "diff"} : {rel: text, view: "preview"};
 }
 
-export function savePrefs(prefs: Prefs) {
-  fetch(api + "prefs", {method: "POST", body: JSON.stringify(prefs)}).catch(() => {});
-}
+export const savePrefs = (prefs: Prefs) => fetch(api + "prefs", {method: "POST", body: JSON.stringify(prefs), keepalive: true})
+  .then(r => { if (!r.ok) throw new Error(String(r.status)); });
 
 /** The rows to show: children of open folders, or everything matching a filter. */
 export function flatten(nodes: Node[], open: Set<string>, filter: string): Row[] {
-  const rows: Row[] = [], q = filter.toLowerCase();
-  const walk = (list: Node[], parent: string, depth: number): boolean => {
+  const rows: Row[] = [], q = tidy(filter), byPath = q.includes("/");
+  const fits = (name: string, path: string) => (byPath ? path : name).toLowerCase().includes(q);
+  const walk = (list: Node[], parent: string, depth: number, all: boolean): boolean => {
     let any = false;
     for (const node of list) {
       const folder = typeof node !== "string";
       const name = folder ? node[0] : node, path = parent + name;
       if (!folder || !node[1]) {
-        if (q && !name.toLowerCase().includes(q)) continue;
+        if (!all && !fits(name, path)) continue;
         rows.push({path: folder ? path + "/" : path, name, depth, folder: false, open: false, link: folder});
         any = true;
         continue;
       }
-      const isOpen = q !== "" || open.has(path), at = rows.length;
+      const isOpen = !!q || open.has(path), at = rows.length;
       rows.push({path, name, depth, folder: true, open: isOpen, link: false});
-      if (isOpen && !walk(node[1], path + "/", depth + 1) && q) rows.length = at;
+      const whole = all || fits(name, path); // a folder that is found comes with all it holds
+      if (isOpen && !walk(node[1], path + "/", depth + 1, whole) && !whole) rows.length = at;
       else any = true;
     }
     return any;
   };
-  walk(nodes, config.folder, 0);
+  walk(nodes, config.folder, 0, !q);
   return rows;
 }
 

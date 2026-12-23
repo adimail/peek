@@ -4,7 +4,8 @@ export interface Look { theme: "system" | "light" | "dark"; font: "serif" | "san
 
 /** key shows that one of our own pages speaks, not an HTML file someone made. */
 export type FromPage = {by?: string} & (
-  | {peek: "ready"; rel: string; view: "preview" | "diff"; kind: string; size: string}
+  | {peek: "ready"; rel: string; view: "preview" | "diff"; kind: string; size: string; edited: string}
+  | {peek: "painted"}                  // its first picture is on the screen
   | {peek: "settled"}                  // the scroll position asked for is in place
   | {peek: "changed"; y: number}       // the file on disk is newer
   | {peek: "scroll"; y: number}

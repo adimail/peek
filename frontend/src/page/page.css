@@ -49,7 +49,7 @@ button,select{font:500 13px var(--sans);color:inherit}
 .front pre{margin:.6em 0;white-space:pre-wrap}
 .markdown-body :not(pre)>code{font:.84em var(--mono);padding:.16em .38em;border-radius:5px;background:var(--tint);
   box-shadow:inset 0 0 0 1px var(--line);cursor:copy;transition:background .15s}
-.markdown-body :not(pre)>code:hover{background:var(--hover)}
+.markdown-body :not(pre)>code:hover{background:var(--hover)}.markdown-body :not(pre)>code:active{background:var(--wash)}
 .markdown-body :not(pre)>code.copied{background:var(--wash);box-shadow:inset 0 0 0 1px var(--accent)}
 .markdown-body a>code{cursor:pointer}
 
@@ -66,7 +66,7 @@ button,select{font:500 13px var(--sans);color:inherit}
 [data-copy]:hover{background:var(--hover);color:var(--ink)}
 [data-copy]:active{scale:.88}
 [data-copy]:before,[data-copy]:after{content:"";grid-area:1/1;width:15px;height:15px;background:currentColor;
-  mask:var(--i) center/contain no-repeat;transition:scale .28s var(--spring),opacity .15s}
+  mask:var(--i) center/contain no-repeat;transition:scale .2s var(--spring),opacity .12s}
 [data-copy]:before{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linejoin='round' stroke-linecap='round'%3E%3Crect x='9' y='9' width='11' height='11' rx='2.5'/%3E%3Cpath d='M5 15H4.500A1.500 1.500 0 013 13.500v-9A1.500 1.500 0 014.500 3h9A1.500 1.500 0 0115 4.500V5'/%3E%3C/svg%3E")}
 [data-copy]:after{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.600' stroke-linejoin='round' stroke-linecap='round'%3E%3Cpath d='M4.500 12.500l5 5 10-11'/%3E%3C/svg%3E");scale:.3;opacity:0}
 [data-copy].copied{color:var(--accent);opacity:1!important}
@@ -101,17 +101,16 @@ button,select{font:500 13px var(--sans);color:inherit}
 pre.mermaid:not([data-processed]){color:transparent;border-radius:12px;
   background:linear-gradient(100deg,var(--hover) 35%,var(--tint) 50%,var(--hover) 65%) 0 0/250% 100%;animation:shimmer 1.5s linear infinite}
 pre.mermaid.failed{color:var(--soft);text-align:left;background:var(--tint);animation:none}
-pre.mermaid svg{max-width:100%;height:auto;animation:rise .4s var(--out)}
+pre.mermaid svg{max-width:100%;height:auto;animation:rise .2s var(--out)}
 
 /* Contents */
 .toc{position:sticky;top:44px;width:200px;flex:none;max-height:calc(100vh - 88px);overflow:auto;scrollbar-width:none;
   font-size:13px;line-height:1.4;display:flex;flex-direction:column}
 .toc b{font-weight:600;padding:0 0 8px 14px}
 .toc a{position:relative;padding:4px 0 4px 14px;color:var(--soft);text-decoration:none;transition:color .15s}
-.toc a:hover,.toc a.on{color:var(--ink)}
+.toc a:hover,.toc a.on{color:var(--ink)}.toc a:active{color:var(--accent)}
 .toc .h2{padding-left:26px}.toc .h3{padding-left:38px}
-.toc i{position:absolute;left:0;top:0;width:2px;height:20px;border-radius:2px;background:var(--accent);
-  transition:translate .3s var(--out),height .3s var(--out)}
+.toc i{position:absolute;left:0;top:0;width:2px;height:20px;border-radius:2px;background:var(--accent)}
 .book>#stream>.part{margin:0 -4px;padding:0 4px}.book table{max-width:100%}.book pre{white-space:pre-wrap}
 @media(max-width:1040px){.toc{display:none}main{padding:32px 28px 100px}}
 
@@ -244,11 +243,11 @@ pre.mermaid svg{max-width:100%;height:auto;animation:rise .4s var(--out)}
 .full main{padding:0;height:100vh;display:block}
 .stage{position:relative;width:100%;height:100%;overflow:hidden;touch-action:none}
 .stage.image{background:repeating-conic-gradient(var(--tint) 0 25%,transparent 0 50%) 0 0/24px 24px}
-.stage.image :is(img,canvas){position:absolute;left:50%;top:50%;max-width:none;cursor:grab;opacity:0;transition:opacity .3s}
+.stage.image :is(img,canvas){position:absolute;left:50%;top:50%;max-width:none;cursor:grab;opacity:0;transition:opacity .15s}
 .stage.image :is(img,canvas):active,.stage canvas:active{cursor:grabbing}
-.stage.image.ease :is(img,canvas){transition:opacity .3s,transform .28s var(--out)}
+.stage.image.ease :is(img,canvas){transition:opacity .15s,transform .2s var(--out)}
 .stage.ready img{opacity:1}
-.stage canvas{display:block;width:100%;height:100%;cursor:grab;opacity:0;transition:opacity .4s}
+.stage canvas{display:block;width:100%;height:100%;cursor:grab;opacity:0;transition:opacity .15s}
 .stage.ready canvas{opacity:1}
 .loader{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:10px;color:var(--soft);
   font-size:13.5px;font-variant-numeric:tabular-nums;pointer-events:none;transition:opacity .2s}
@@ -272,7 +271,7 @@ pre.mermaid svg{max-width:100%;height:auto;animation:rise .4s var(--out)}
   outline:none;overflow:hidden;color:#eef4f1;background:#0a0d0c}
 .player video{width:100%;height:100%;object-fit:contain;cursor:pointer}
 .player .bar{position:absolute;left:16px;right:16px;bottom:16px;padding:9px 13px 7px;border-radius:16px;background:#141a18e6;
-  transition:opacity .2s,translate .3s var(--out)}
+  transition:opacity .15s,translate .2s var(--out)}
 .player.idle{cursor:none}.player.idle .bar{opacity:0;translate:0 10px;pointer-events:none}
 .player .bar:focus-within{opacity:1;pointer-events:auto}
 .player .row{display:flex;align-items:center;gap:6px}
@@ -306,11 +305,12 @@ pre.mermaid svg{max-width:100%;height:auto;animation:rise .4s var(--out)}
 @keyframes rise{from{opacity:0;translate:0 8px}}
 @media(prefers-reduced-motion:no-preference){
   :root{interpolate-size:allow-keywords}
-  details::details-content{height:0;overflow:clip;transition:height .22s var(--out),content-visibility .22s allow-discrete}
-  details[open]::details-content{height:auto}
+  details::details-content{height:0;overflow:clip;transition:height .15s var(--out),content-visibility .15s allow-discrete}
+  details[open]::details-content{height:auto;transition-duration:.2s}
 }
-@media(prefers-reduced-motion:reduce){*,:before,:after{animation-duration:.01ms!important;transition-duration:.01ms!important}
-  .more i,.loader i{animation-duration:1.4s!important}}
+/* Without motion, what repeats has to stop too, or it would flicker. */
+@media(prefers-reduced-motion:reduce){*,:before,:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+  .more i,.loader i{border-top-color:var(--line)}}
 @media print{.toc,[data-copy],.lang{display:none!important}main{padding:0}}
 
 /* Wide pages */
@@ -340,7 +340,10 @@ pre.mermaid svg{max-width:100%;height:auto;animation:rise .4s var(--out)}
 .sharebar small{font-size:13px;color:var(--soft);font-variant-numeric:tabular-nums}
 .download{flex:none;padding:11px 18px;border-radius:12px;background:var(--accent);color:light-dark(#fff,#08130f);font-weight:650;text-decoration:none;
   transition:scale .15s}
-.download:active{scale:.95}
+.download:active{scale:.95}.download.busy{text-align:center;opacity:.75}
+.up:active{background:var(--accent)}
+.notice{position:fixed;z-index:9;left:50%;bottom:max(20px,env(safe-area-inset-bottom));translate:-50%;margin:0;padding:11px 18px;width:max-content;
+  max-width:min(560px,calc(100vw - 32px));box-sizing:border-box;border-radius:12px;background:var(--ink);color:var(--paper);font:500 14px/1.45 var(--sans);animation:rise .2s var(--out)}
 .up{flex:none;width:44px;height:44px;margin:0 -8px 0 -12px;background:var(--soft);
   mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14.500 6.500L9 12l5.500 5.500'/%3E%3C/svg%3E") center/26px no-repeat}
 .shared.sheet .sharebar{left:0;width:100vw}

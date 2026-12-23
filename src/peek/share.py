@@ -199,7 +199,7 @@ class ShareHandler(Handler):
     def answer(self, url, token, rel):
         share = self.hub.share_for(token)
         if not share:
-            return self.send_error(404, "Nothing is shared at this link any more. Ask for a new one.")
+            return self.send_error(404, "This isn't being shared any more. Ask for a new link.")
         self.share, self.token, self.root = share, share.token, share.root
         self.secret, self.show_all = share.secret, share.show_all
         if rel == "~peek/manifest":
@@ -316,7 +316,8 @@ class Hub:
     def __init__(self, show_all=False):
         self.show_all = show_all
         self.shares, self.transfers = {}, []
-        self._server = None
+        self.ended = {}  # the last few that were stopped, in case that was a mistake
+        self._server, self._port = None, PORT
         self._lock = threading.RLock()
 
     # The server that the network can reach
@@ -327,9 +328,10 @@ class Hub:
                 handler = type("BoundShare", (ShareHandler,), {"hub": self})
                 host = os.environ.get("PEEK_ADDRESS", "0.0.0.0")
                 try:
-                    self._server = ShareServer((host, PORT), handler)
+                    self._server = ShareServer((host, self._port), handler)
                 except OSError:
                     self._server = ShareServer((host, 0), handler)
+                self._port = self._server.server_address[1]  # after a pause, links are still right
                 threading.Thread(target=self._server.serve_forever, args=(0.1,), daemon=True).start()
             return self._server.server_address[1]
 
@@ -371,11 +373,30 @@ class Hub:
             share = self.shares.pop(token, None)
         if share:
             share.stopped = True
+            self.ended[token] = share
+            for old in list(self.ended)[:-10]:
+                del self.ended[old]
             for t in self.transfers:
                 if t.share is share and t.status == "running":
                     t.status = "stopped"
                     t.progress.finish()
         self._close_if_idle()
+
+    def resume(self, token):
+        """Shares something again at the link it had, as when stopping it was a mistake."""
+        old = self.ended.get(token)
+        if not old or not old.path.exists():
+            raise ValueError("It isn't there any more. It may have been moved, renamed or deleted.")
+        if any(s.path == old.path for s in self.shares.values()):
+            return  # shared again in the meantime
+        # A new one, because downloads of the old one may still be on their way out.
+        share = Share(old.path, old.show_all)
+        share.token, share.secret = old.token, old.secret
+        share.files()
+        with self._lock:
+            self._open()
+            self.shares[token] = share
+            self.ended.pop(token, None)
 
     def share_info(self, share):
         files = share.files()
@@ -435,11 +456,13 @@ def act(hub, resolve, data):
     if action == "start":
         path = resolve(str(data["path"]))
         if not path:
-            raise ValueError("This file does not exist any more")
+            raise ValueError("It isn't there any more. It may have been moved, renamed or deleted.")
         share = hub.start_share(path)
         return {**hub.share_info(share), "links": hub.links(share)}
     if action == "stop":
         hub.stop(str(data["id"]))
+    elif action == "resume":
+        hub.resume(str(data["id"]))
     elif action == "cancel":
         hub.cancel(str(data["id"]))
     else:

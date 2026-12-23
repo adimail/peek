@@ -529,7 +529,7 @@ def render_pptx(ctx):
                 try:
                     slide = Slide(ctx, package, part, width).render(i)
                 except Exception as e:  # one odd slide should not cost the others
-                    slide = f'<section class="slide"><p class="problem">Could not draw this slide: {esc(str(e))}</p></section>'
+                    slide = f'<section class="slide"><p class="problem">Couldn\'t draw this slide: {esc(str(e))}</p></section>'
                 yield f'<div class="chunk sheetlet"><div class="leaf">{slide}<small>{i}</small></div></div>'
         finally:
             package.zip.close()

@@ -58,7 +58,7 @@ def preview_command(args):
         server, url = make_server(args.target, args.port, args.trust, args.all,
                                   args.changes)
     except (OSError, OverflowError) as e:
-        sys.exit(f"peek: could not start on port {args.port}: {getattr(e, 'strerror', None) or 'no such port'}")
+        sys.exit(f"peek: couldn't start on port {args.port}: {getattr(e, 'strerror', None) or 'no such port'}")
     print(f"Previewing at {url}\nPress Ctrl+C to stop.", flush=True)
     more_files()
     # Not in the way of each other: some systems open the browser right here in
@@ -99,7 +99,7 @@ def share_command(args):
     share = hub.start_share(path)
     links, info = hub.links(share), hub.share_info(share)
     if not links:
-        sys.exit("peek: this computer is not connected to a network")
+        sys.exit("peek: you're not connected to a network. Join one and try again.")
     import segno
     if sys.stdout.isatty():
         segno.make(links[0]["url"], error="m", micro=False).terminal(compact=True, border=2)

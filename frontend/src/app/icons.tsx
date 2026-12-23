@@ -62,8 +62,9 @@ export const isText = (path: string) => {
   return written.has(ext) || (!bytes.test(path) && (!kind || kind === "code"));
 };
 
+export const fileIcon = (path: string): IconName => path.endsWith("/") ? "folder" : byExtension.get(extension(path)) ?? "file";
+
 export function FileIcon({path}: {path: string}) {
-  const name = path.endsWith("/") ? "folder"
-    : byExtension.get(extension(path)) ?? "file";
+  const name = fileIcon(path);
   return <Icon name={name} className={"kind-" + name}/>;
 }

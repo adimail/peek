@@ -1,9 +1,10 @@
 // Runs in every preview: announces the file, reloads on change, streams the rest
 // of large files, draws diagrams, and handles copying.
+import {ago, exactly} from "../shared/ago";
 import type {FromPage, Look, ToPage} from "../shared/messages";
 
 const script = document.currentScript as HTMLScriptElement;
-const {rel = "", version, api = "", view = "preview", kind = "html", size = "", chunks, mermaid: mermaidUrl, source: sourceUrl, every, key} = script.dataset;
+const {rel = "", version, api = "", view = "preview", kind = "html", size = "", edited = "", chunks, mermaid: mermaidUrl, source: sourceUrl, every, key} = script.dataset;
 const nonce = script.nonce;
 script.remove(); // style sheets, say of a diagram, could read the addresses in its attributes
 const framed = window.parent !== window;
@@ -11,6 +12,7 @@ const rendered = kind !== "html"; // one of our pages, not the user's own HTML
 const root = document.documentElement;
 const tell = (message: FromPage) => { if (framed) parent.postMessage({...message, by: key}, "*"); };
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+const still = matchMedia("(prefers-reduced-motion: reduce)");
 const frame = () => new Promise(r => { requestAnimationFrame(r); setTimeout(r, 100); });
 
 /* ---- The rest of a large file ---- */
@@ -151,6 +153,23 @@ if (mermaidUrl) {
   }).then(draw).catch(() => diagrams.forEach(el => el.classList.add("failed")));
 }
 
+/* ---- A line at the bottom, for news about the whole page ---- */
+
+let strip: HTMLElement | null = null, fading = 0;
+/** Stays until it is told to go, unless there is a time. */
+function notice(text: string, time = 0) {
+  clearTimeout(fading);
+  if (!text) { strip?.remove(); strip = null; return; }
+  if (!strip) {
+    strip = document.createElement("p");
+    strip.className = "notice";
+    strip.setAttribute("role", "status");
+    document.body.append(strip);
+  }
+  strip.textContent = text;
+  if (time) fading = window.setTimeout(notice, time, "");
+}
+
 /* ---- Copying ---- */
 
 async function write(text: string) {
@@ -185,9 +204,19 @@ async function textFor(button: HTMLElement) {
   }
 }
 
-const flash = (el: Element) => {
+const flash = (el: HTMLElement) => {
+  const {title} = el;
   el.classList.add("copied");
-  setTimeout(() => el.classList.remove("copied"), 1300);
+  if (el.dataset.copy) el.title = el.ariaLabel = "Copied";
+  setTimeout(() => {
+    el.classList.remove("copied");
+    if (el.dataset.copy) el.title = el.ariaLabel = title === "Copied" ? "Copy" : title;
+  }, 1300);
+};
+/** When the browser refuses, the text is at least selected. */
+const select = (el: Element) => {
+  getSelection()?.selectAllChildren(el);
+  notice(`Couldn’t copy, so the text is selected. Press ${/Mac|iP/.test(navigator.platform) ? "⌘C" : "Ctrl+C"} to copy it.`, 6000);
 };
 
 if (rendered) {
@@ -206,12 +235,16 @@ if (rendered) {
     const target = e.target as Element;
     const button = target.closest<HTMLElement>("[data-copy]");
     if (button) {
-      if (await textFor(button).then(write, () => false)) flash(button);
+      if (button.classList.contains("copied")) return;
+      const text = await textFor(button).catch(() => null);
+      if (text === null) notice("Couldn’t copy this section, because its file can’t be read just now.", 4000);
+      else if (await write(text)) flash(button);
+      else select(button.parentElement!);
       return;
     }
-    const code = target.closest(".markdown-body :not(pre) > code");
+    const code = target.closest<HTMLElement>(".markdown-body :not(pre) > code");
     if (code && !target.closest("a, summary") && !String(getSelection())) {
-      if (await write(code.textContent ?? "")) flash(code);
+      if (await write(code.textContent ?? "")) flash(code); else select(code);
       return;
     }
     const link = target.closest<HTMLAnchorElement>("a[href]");
@@ -222,7 +255,10 @@ if (rendered) {
     } else if (url.pathname === location.pathname && url.hash) {
       e.preventDefault();
       const id = decodeURIComponent(url.hash.slice(1));
-      (await find(id))?.scrollIntoView({behavior: calm || more ? "auto" : "smooth"});
+      const to = await find(id);
+      // Gliding shows which way it went. From far away it would only take time.
+      const near = !!to && Math.abs(to.getBoundingClientRect().top) < innerHeight * 2.5;
+      to?.scrollIntoView({behavior: near && !still.matches && !more ? "smooth" : "auto"});
     } else if (framed) {
       e.preventDefault();
       tell({peek: "open", href: url.href});
@@ -230,9 +266,26 @@ if (rendered) {
   });
 }
 
-/* ---- Contents: a marker that glides to the current heading ---- */
+/* ---- Folders say when each file was edited, and downloads that they begin ---- */
 
-const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const times = [...document.querySelectorAll<HTMLElement>("time[data-at]")];
+const tellTimes = () => { for (const el of times) { const at = +el.dataset.at!; el.textContent = ago(at); el.title = exactly(at); } };
+if (times.length) {
+  tellTimes();
+  setInterval(() => { if (!document.hidden) tellTimes(); }, 30_000);
+}
+const download = document.querySelector<HTMLElement>(".sharebar .download");
+download?.addEventListener("click", () => { // the browser may take a while to say anything itself
+  const label = download.textContent;
+  if (download.classList.contains("busy")) return;
+  download.style.minWidth = download.offsetWidth + "px";
+  download.classList.add("busy");
+  download.textContent = "Starting…";
+  setTimeout(() => { download.classList.remove("busy"); download.textContent = label; }, 2000);
+});
+
+/* ---- Contents: a marker at the current heading ---- */
+
 const toc = document.querySelector<HTMLElement>("nav.toc");
 if (toc) {
   const marker = toc.appendChild(document.createElement("i"));
@@ -280,6 +333,7 @@ if (framed) {
       await drawn;
       while (more && root.scrollHeight < y + innerHeight) await loadMore();
       scrollTo({top: y, behavior: "instant"});
+      await frame();
       tell({peek: "settled"});
     } else if ("peekLook" in e.data && rendered) {
       const look: Look = e.data.peekLook, repaint = root.dataset.theme !== look.theme;
@@ -303,19 +357,23 @@ if (framed) {
     clearTimeout(resting);
     resting = window.setTimeout(() => tell({peek: "scroll", y: scrollY}), 120);
   }, {passive: true});
-  tell({peek: "ready", rel, view: view as "preview" | "diff", kind, size});
+  tell({peek: "ready", rel, view: view as "preview" | "diff", kind, size, edited});
+  frame().then(frame).then(() => tell({peek: "painted"}));
 }
 
 /* ---- Live reload ---- */
 
 (async () => {
   const usual = +every! || (view === "diff" ? 1500 : 700), opened = performance.now();
-  let took = 0, lost = 0;
+  let took = 0, lost = 0, away = false;
   for (;;) {
     // Slower for what takes long to check, for files that lie untouched, and while there is no answer.
     const pause = Math.max(performance.now() - opened > 120_000 ? usual * 2 : usual, took * 20);
     await sleep(Math.min(pause * 2 ** lost, 15_000));
     if (document.hidden) continue;
+    if (!framed && rendered && (lost > 1 || away)) notice((away = lost > 1) ? root.classList.contains("shared")
+      ? "Can’t reach the computer that shared this. It may have stopped sharing, or be on another network. We’ll keep trying."
+      : "peek has stopped, so this page isn’t updating. Run it again in your terminal to carry on." : "");
     try {
       const began = performance.now(), response = await fetch(api), now = await response.text();
       took = performance.now() - began;
