@@ -20,8 +20,9 @@ peek get LINK       # download what someone else is sharing
 
 It opens in your browser and updates when you save. Press `?` there for the shortcuts.
 
-Shows Markdown, code, logs, CSV, JSON, notebooks, images, video, sound, PDF, Word, Excel
-and 3D models. Files over 2 MB stream in as you scroll.
+Shows about 300 file types: Markdown, code, PDF, Word, Excel, PowerPoint, OpenDocument, e-books,
+mail, images (HEIC, PSD, TIFF, EXR and camera RAW too), video, sound, 3D and CAD (STEP, IGES, IFC,
+G-code), drawings and maps, databases, Parquet, archives and more. Large files stream in as you scroll.
 
 ## Share
 
