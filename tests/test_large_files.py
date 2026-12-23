@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from peek.cache import RenderCache
 from peek.render import render_code, render_csv, render_markdown
 from peek.server import make_server
-from peek.stream import MAX_HIGHLIGHT
+from peek.stream import CODE_LINES, MAX_HIGHLIGHT
 
 
 def whole(preview):
@@ -44,7 +44,7 @@ class LargeFilesTest(unittest.TestCase):
         self.assertGreater(len(chunks), 2)
         self.assertEqual(text_of(chunks), source)
         self.assertIn('class="sd"', chunks[1])  # still knows it is inside a docstring
-        self.assertIn("--from:400;", chunks[1])
+        self.assertIn(f"--from:{CODE_LINES};", chunks[1])
 
     def test_huge_text_survives_chunking(self):
         source = "".join(f"line {i} <é>\n" for i in range(200_000))
@@ -65,7 +65,7 @@ class LargeFilesTest(unittest.TestCase):
         preview = render_csv(self.write("a.csv", "h\n" + "".join(f"{i}\n" for i in range(12_345))))
         chunks = whole(preview)
         self.assertEqual(sum(c.count("<td>") for c in chunks), 12_345)
-        self.assertEqual("".join(chunks).count("<thead>"), 1)
+        self.assertEqual("".join([preview.body, *chunks[1:]]).count("<thead>"), 1)
 
     def test_empty_and_binary(self):
         self.assertIn("empty", render_code(self.write("e.txt", "")).body)
@@ -102,7 +102,7 @@ class LargeFilesTest(unittest.TestCase):
                 return e.code, ""
 
         url = re.search(r'data-chunks="([^"]+)"', get(base + "a.txt")[1])[1]
-        self.assertIn("--from:400;", get(url + "1")[1])
+        self.assertIn(f"--from:{CODE_LINES};", get(url + "1")[1])
         self.assertEqual(get(url + "99"), (200, ""))
         head, _, tail = url.partition("~peek/chunk/")
         self.assertEqual(get(f"{head}~peek/chunk/{'0' * 32}{tail[32:]}0")[0], 404)
