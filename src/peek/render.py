@@ -3,8 +3,7 @@ import html
 import os
 import re
 import time
-from dataclasses import dataclass
-from typing import Optional
+from functools import lru_cache
 from urllib.parse import quote
 
 from markdown_it import MarkdownIt
@@ -12,32 +11,32 @@ from mdit_py_plugins.anchors import anchors_plugin
 from mdit_py_plugins.footnote import footnote_plugin
 from mdit_py_plugins.front_matter import front_matter_plugin
 from mdit_py_plugins.tasklists import tasklists_plugin
-from pygments import highlight
-from pygments.formatters import HtmlFormatter
 from pygments.lexers import get_lexer_by_name
 from pygments.util import ClassNotFound
 
-from .media import human
-from .stream import Stream, code_chunks, csv_chunks, is_text
-from .tree import BLOCKED
+from .media import Preview, human
+from .stream import code_stream, coloured, is_text, table_stream
+from .tree import secret
 
 MAX_MARKDOWN = 3_000_000  # bigger Markdown is shown as source, which can stream
-LONG = 100_000  # from here on the browser skips laying out what is off screen
+PART = 40  # blocks of a document that the browser lays out, or skips, together
+MAX_BLOCK = 200_000  # longer code blocks are shown without colours
+TAG = re.compile(r"<(/?)([a-zA-Z][\w-]*)[^<>]*?(/?)>")
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 ALERT = re.compile(r"^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(\n|$)", re.I)
 
 
-@dataclass
-class Preview:
-    body: str
-    kind: str = "doc"  # doc, code, sheet, dir, binary or full (fills the window)
-    stream: Optional[Stream] = None  # the rest of the body, for large files
+@lru_cache(maxsize=64)
+def _lexer(lang):
+    try:
+        return get_lexer_by_name(lang)
+    except ClassNotFound:
+        return None
 
 
 def highlighted(code, lang):
-    try:
-        return highlight(code, get_lexer_by_name(lang), HtmlFormatter(nowrap=True))
-    except ClassNotFound:
-        return html.escape(code)
+    lexer = _lexer(lang) if len(code) < MAX_BLOCK else None
+    return "\n".join(coloured(lexer.get_tokens(code))) + "\n" if lexer else html.escape(code)
 
 
 def code_block(code, lang=""):
@@ -131,30 +130,67 @@ def render_markdown(path):
     front = "".join(f'<details class="front"><summary>Front matter</summary><pre>'
                     f'{html.escape(t.content)}</pre></details>'
                     for t in tokens if t.type == "front_matter")
-    body = MD.renderer.render(tokens, MD.options,
-                              {"sections": _sections(tokens, text.count("\n") + 1)})
+    body = _in_parts(tokens, {"sections": _sections(tokens, text.count("\n") + 1)})
     nav = f'<nav class="toc"><b>On this page</b>{"".join(toc)}</nav>' if len(toc) > 2 else ""
-    long = " long" if len(text) > LONG else ""
-    return Preview(f'{nav}<article class="markdown-body{long}">{front}{body}</article>')
+    return Preview(f'{nav}<article class="markdown-body">{front}{body}</article>')
 
 
-def _streamed(chunks, before, after, kind):
-    stream = Stream(chunks)
+def _in_parts(tokens, env):
+    """A long document in parts, so the browser can skip those that are off screen.
+    One by one, thousands of blocks would cost it more than they save."""
+    if sum(not t.level and t.nesting <= 0 for t in tokens) < PART * 2:
+        return MD.renderer.render(tokens, MD.options, env)
+    parts, start, blocks, inside = [], 0, 0, 0
+    for i, token in enumerate(tokens):
+        if token.type == "html_block":  # <details> and its end can be blocks apart: never cut between them
+            inside += sum((-1 if m[1] else 1) for m in TAG.finditer(token.content)
+                          if not m[3] and m[2].lower() not in VOID)
+        if token.level or token.nesting > 0:
+            continue
+        blocks += 1
+        last = i + 1 == len(tokens)
+        good = last or tokens[i + 1].type == "heading_open" or blocks >= PART * 2
+        if last or (good and not inside and blocks >= PART):
+            maps = [t.map for t in tokens[start:i + 1] if t.map]
+            height = max(blocks, maps[-1][1] - maps[0][0]) if maps else blocks
+            cut = "" if tokens[start].type == "heading_open" else " cut"
+            parts.append(f'<div class="part{cut}" style="--n:{height}">'
+                         f'{_render_between(tokens, start, i + 1, env)}</div>')
+            start, blocks = i + 1, 0
+    return "".join(parts)
+
+
+def _render_between(tokens, start, end, env):
+    """What MD.renderer.render does, for some of the tokens."""
+    renderer, out = MD.renderer, []
+    for i in range(start, end):
+        token = tokens[i]
+        if token.type == "inline":
+            out.append(renderer.renderInline(token.children or [], MD.options, env))
+        elif token.type in renderer.rules:
+            out.append(renderer.rules[token.type](tokens, i, MD.options, env))
+        else:
+            out.append(renderer.renderToken(tokens, i, MD.options, env))
+    return "".join(out)
+
+
+def _streamed(stream, before, after, kind):
     first = stream.get(0)
-    if first is None:
+    if first is None and not before.endswith('<div id="stream">'):
         return Preview('<p class="empty">This file is empty.</p>')
-    return Preview(f"{before}{first}{after}", kind, stream)
+    return Preview(f"{before}{first or ''}{after}", kind, stream)
 
 
 def render_csv(path):
-    return _streamed(csv_chunks(path), '<table id="stream" class="sheet">', "</table>", "sheet")
+    before, stream, after = table_stream(path)
+    return _streamed(stream, before, after, "sheet")
 
 
 def render_code(path):
     """Highlighted source for text files; None for anything else."""
     if not is_text(path):
         return None
-    return _streamed(code_chunks(path), '<div id="stream" class="source highlight">', "</div>", "code")
+    return _streamed(code_stream(path), '<div id="stream" class="source highlight">', "</div>", "code")
 
 
 RENDERERS = {".md": render_markdown, ".markdown": render_markdown,
@@ -168,20 +204,22 @@ def _when(modified):
 def render_dir(path, is_root, names=None):
     """Folder contents; only `names`, if given."""
     rows = []
-    for p in path.iterdir():
-        if p.name in BLOCKED or (names is not None and p.name not in names):
-            continue
-        try:
-            stat = p.stat()
-        except OSError:
-            continue  # a broken link
-        rows.append((not p.is_dir(), p.name.lower(), p.name, stat))
-    up = "" if is_root else '<li><a class="folder" href="../"><span>..</span></a></li>'
-    links = "".join(
-        f'<li><a class="{"file" if is_file else "folder"}" href="{quote(name, errors="replace")}'
+    with os.scandir(path) as entries:
+        for e in entries:
+            if secret(e.name) or (names is not None and e.name not in names):
+                continue
+            try:
+                rows.append((not e.is_dir(), e.name.lower(), e.name, e.stat()))
+            except OSError:
+                pass  # a broken link
+    up = [] if is_root else ['<li><a class="folder" href="../"><span>..</span></a></li>']
+    links = up + [
+        f'<li><a class="{"file" if is_file else "folder"}" href="{quote(name, errors="surrogateescape")}'
         f'{"" if is_file else "/"}"><span>{html.escape(name)}</span>'
         f'<small>{human(stat.st_size) if is_file else ""}</small><time>{_when(stat.st_mtime)}</time></a></li>'
-        for is_file, _, name, stat in sorted(rows, key=lambda r: r[:3]))
+        for is_file, _, name, stat in sorted(rows, key=lambda r: r[:3])]
+    lists = "".join(f'<ul class="part" style="--n:{len(links[i:i + 100])}">{"".join(links[i:i + 100])}</ul>'
+                    for i in range(0, len(links), 100))
     nothing = "" if rows else '<p class="empty">This folder is empty.</p>'
     return Preview(f'<article class="listing"><h1>{html.escape(path.name)}</h1>'
-                   f'<ul>{up}{links}</ul>{nothing}</article>', "dir")
+                   f'{lists}{nothing}</article>', "dir")

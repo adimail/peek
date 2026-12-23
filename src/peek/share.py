@@ -10,12 +10,10 @@ import json
 import os
 import re
 import secrets
-import socketserver
 import threading
 import time
-from http.server import ThreadingHTTPServer
 from itertools import accumulate
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote
 
 import segno
 
@@ -27,10 +25,13 @@ from .receive import Progress
 from .render import render_dir
 from .server import Handler, send_part
 from .tree import list_files
+from .web import Server
 
 PORT = 47470  # tried first, so links and firewall rules can stay the same
 ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # easy to type from another screen
 SMALL = 128 * 1024
+WAIT = 20  # seconds a connection may sit there without asking for anything
+PAUSE = 300  # seconds a paused download may take to go on
 
 
 def new_id(length=10):
@@ -120,12 +121,9 @@ def device_name(agent):
     return "Browser"
 
 
-class Server(ThreadingHTTPServer):
-    request_queue_size = 128
-
-    def server_bind(self):
-        socketserver.TCPServer.server_bind(self)  # HTTPServer adds a slow name lookup here
-        self.server_name, self.server_port = self.server_address[:2]
+class ShareServer(Server):
+    # Anyone on the network can connect, so nobody gets to use up everything.
+    most, most_each = 256, 48
 
 
 class ShareHandler(Handler):
@@ -137,7 +135,9 @@ class ShareHandler(Handler):
     start_changes = False
     token = ""
     prefs = preferences.DEFAULTS
-    timeout = 300  # a paused download may take this long to go on
+    timeout = WAIT
+    hosts = ()  # the network may know this computer by any name; the link is the key
+    compress = True
 
     @property
     def base(self):
@@ -178,7 +178,7 @@ class ShareHandler(Handler):
             size, link, label = sum(sizes), "?zip=1", "Download all"
         else:
             count, size = "", files[path.relative_to(self.root).as_posix()][0]
-            link, label = quote(path.name, errors="replace") + "?download=1", "Download"
+            link, label = quote(path.name, errors="surrogateescape") + "?download=1", "Download"
         up = "" if path == self.root or not self.share.folder else (
             f'<a class="up" href="{"../" if path.is_dir() else "./"}" aria-label="Back to the folder"></a>')
         return (f'<header class="sharebar">{up}<div><b>{html.escape(path.name)}</b>'
@@ -191,58 +191,42 @@ class ShareHandler(Handler):
         self.send_error(404)
 
     def do_GET(self):
-        self.started, self.transfer = False, None
-        url = urlsplit(self.path)
-        _, token, rel = (url.path.split("/", 2) + ["", ""])[:3]
+        self.transfer = None
+        self.connection.settimeout(PAUSE)
+        super().do_GET()
+        self.connection.settimeout(WAIT)
+
+    def answer(self, url, token, rel):
         share = self.hub.share_for(token)
         if not share:
-            return self.gone()
+            return self.send_error(404, "Nothing is shared at this link any more. Ask for a new one.")
         self.share, self.token, self.root = share, share.token, share.root
         self.secret, self.show_all = share.secret, share.show_all
-        try:
-            if rel == "~peek/manifest":
-                return self.manifest()
-            if rel == "~peek/stream":
-                return self.stream(url.query)
-            if rel.startswith("~peek/"):
-                name = rel[len("~peek/"):]
-                allowed = name == "version" or name.startswith(("data/", "chunk/")) or self.is_asset(name)
-                return self.internal(name, url.query) if allowed else self.send_error(404)
-            if not rel and not share.folder:
-                return self.redirect(f"/{self.token}/{quote(share.path.name, errors='replace')}")
-            path = self.resolve(unquote(rel))
-            if not path or (path.is_dir() and not share.folder):
-                return self.send_error(404, "Not found")
-            query = parse_qs(url.query)
-            if path.is_dir() and "zip" in query:
-                return self.zip(path)
-            if "download" in query:
-                self.transfer = self.hub.start(self, path.name, path.stat().st_size)
-            self.preview(url, path)
-        except ConnectionError:
-            self.close_connection = True
-        except OSError:
-            if self.started:
-                self.close_connection = True
-            else:
-                self.send_error(500, "Could not read file")
+        if rel == "~peek/manifest":
+            return self.manifest()
+        if rel == "~peek/stream":
+            return self.stream(url.query)
+        if rel.startswith("~peek/"):
+            name = rel[len("~peek/"):]
+            allowed = name == "version" or name.startswith(("data/", "chunk/")) or self.is_asset(name)
+            return self.internal(name, url.query) if allowed else self.send_error(404)
+        if not rel and not share.folder:
+            return self.redirect(f"/{self.token}/{quote(share.path.name, errors='surrogateescape')}")
+        path = self.resolve(unquote(rel, errors="surrogateescape"))
+        if not path or (path.is_dir() and not share.folder):
+            return self.send_error(404)
+        query = parse_qs(url.query)
+        if path.is_dir() and "zip" in query:
+            return self.zip(path)
+        if "download" in query:
+            self.transfer = self.hub.start(self, path.name, path.stat().st_size)
+        self.preview(url, path)
 
     def shell(self, path):
         files = self.share.files()
         start = "" if path == self.root else path.relative_to(self.root).as_posix() + "/"
         names = {f[len(start):].split("/")[0] for f in files if f.startswith(start)}
         self.page(path, render_dir(path, True, names))
-
-    def gone(self):
-        body = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-                "<title>Not shared</title><style>:root{color-scheme:light dark}body{font:18px/1.5 system-ui;"
-                "display:grid;place-content:center;min-height:90vh;text-align:center;padding:24px}</style>"
-                "<p>Nothing is shared at this link any more.<br>Ask for a new one.").encode()
-        self.send_response(404)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
 
     def keep_going(self):
         return not self.share.stopped and not (self.transfer and self.transfer.stopped)
@@ -260,7 +244,7 @@ class ShareHandler(Handler):
         self.send_header("Content-Type", "application/zip")
         self.send_header("Content-Length", str(archive.size))
         self.send_header("Content-Disposition",
-                         f"attachment; filename*=UTF-8''{quote(folder.name, errors='replace')}.zip")
+                         f"attachment; filename*=UTF-8''{quote(folder.name, errors='surrogateescape')}.zip")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
 
@@ -280,8 +264,8 @@ class ShareHandler(Handler):
     def stream(self, query):
         """Part of all the files laid end to end, as listed in the manifest."""
         ident = parse_qs(query).get("id", [""])[0]
-        snapshot = self.share.snapshot_of(int(ident)) if ident.isdigit() else None
-        wanted = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
+        snapshot = self.share.snapshot_of(int(ident)) if re.fullmatch(r"\d{1,9}", ident) else None
+        wanted = re.fullmatch(r"bytes=(\d{1,18})-(\d{1,18})", self.headers.get("Range", ""))
         if not snapshot or not wanted:
             return self.send_error(404)
         (files, starts), at, end = snapshot, int(wanted[1]), int(wanted[2]) + 1
@@ -343,9 +327,9 @@ class Hub:
                 handler = type("BoundShare", (ShareHandler,), {"hub": self})
                 host = os.environ.get("PEEK_ADDRESS", "0.0.0.0")
                 try:
-                    self._server = Server((host, PORT), handler)
+                    self._server = ShareServer((host, PORT), handler)
                 except OSError:
-                    self._server = Server((host, 0), handler)
+                    self._server = ShareServer((host, 0), handler)
                 threading.Thread(target=self._server.serve_forever, args=(0.1,), daemon=True).start()
             return self._server.server_address[1]
 
@@ -420,7 +404,7 @@ class Hub:
 
     def expect(self, handler, ident, total):
         """Another peek fetched the file list, so the files are next."""
-        device = handler.headers.get("X-Peek", "")[:60]
+        device = net.printable(handler.headers.get("X-Peek", ""))
         transfer = self._remember(Transfer(handler.share, handler.client_address[0],
                                            device if len(device) > 1 else "A computer",
                                            handler.share.name, total))

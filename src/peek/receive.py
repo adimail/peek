@@ -23,6 +23,7 @@ PIECE = 32 * 1024 * 1024
 PIECE_FILES = 500  # creating files is the slow part when they are tiny, so spread that too
 CONNECTIONS = 4
 TRIES = 4
+PATIENCE = 60  # seconds to wait for a network that went away
 
 
 class Progress:
@@ -60,6 +61,7 @@ def safe_name(name):
     name = name.encode("utf-8", "replace").decode()
     if name in ("", ".", "..") or "/" in name or "\0" in name or len(name.encode()) > 255:
         raise ValueError(f"The sender used a bad file name: {name[:60]!r}")
+    name = re.sub(r"[\x00-\x1f\x7f]", "_", name)  # codes that a terminal would obey
     if os.name == "nt":
         name = re.sub(r'[<>:"|?*\\]', "_", name).rstrip(". ") or "_"
         if re.match(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\.|$)", name):
@@ -108,7 +110,7 @@ class Download:
             stage = self._run()
         except Cancelled:
             self.status = "cancelled"
-        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as e:
+        except Exception as e:  # whatever the other side sent, this ends with an answer
             self.status, self.error = "failed", str(e) or type(e).__name__
         finally:
             self.progress.finish()
@@ -143,9 +145,9 @@ class Download:
         self.title = safe_name(str(manifest["name"]))
         ident, files, taken = str(int(manifest["id"])), [], set()
         for rel, size, modified in manifest["files"]:
-            parts = [safe_name(p) for p in rel.split("/")]
-            if type(size) is not int or size < 0:
+            if type(rel) is not str or type(size) is not int or size < 0:
                 raise ValueError("The sender's file list is damaged")
+            parts = [safe_name(p) for p in rel.split("/")]
             # Two names that differ only in case are one file on many disks.
             stem, suffix = os.path.splitext(parts[-1])
             for i in range(2, 10_000):
@@ -220,24 +222,29 @@ class Download:
                     at, end = pieces.get_nowait()
                 except queue.Empty:
                     return
-                tries = 0
+                tries, moved = 0, time.monotonic()
                 while at < end and not self._stop and not self._failure:
-                    before = at
+                    before, answered = at, False
                     try:
                         connection.request("GET", f"/{self.token}/~peek/stream?id={ident}",
                                            headers={**self._headers(), "Range": f"bytes={at}-{end - 1}"})
-                        response = connection.getresponse()
+                        response, answered = connection.getresponse(), True
                         if response.status != 206:
                             raise ValueError("The sender stopped sharing, or the files changed")
                         at = self._save(response, at, end, files, starts, buffer)
                         if at < end:
                             raise ConnectionError("The connection was lost")
-                    except (OSError, http.client.HTTPException):
+                    except (OSError, http.client.HTTPException) as e:
                         connection.close()  # the next request opens a new one
-                        tries = 1 if at > before else tries + 1
-                        if tries >= TRIES:
+                        if at > before:
+                            tries, moved = 0, time.monotonic()
+                        tries += 1
+                        # Refused means the sender is gone. No answer at all may be Wi-Fi that comes back.
+                        patient = (not answered and not isinstance(e, ConnectionRefusedError)
+                                   and time.monotonic() - moved < PATIENCE)
+                        if tries >= TRIES and not patient:
                             raise
-                        time.sleep(0.3 * tries)
+                        time.sleep(min(0.3 * tries, 3))
         except Exception as e:
             self._failure = self._failure or e
         finally:

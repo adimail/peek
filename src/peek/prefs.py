@@ -1,6 +1,7 @@
 """Theme, font and layout choices, remembered between runs."""
 import json
 import os
+import threading
 from pathlib import Path
 
 DEFAULTS = {"theme": "system", "font": "serif", "size": 17, "width": 280, "closed": False,
@@ -39,6 +40,8 @@ def save(prefs):
     try:
         path = _file()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(prefs), "utf-8")
+        part = path.with_name(f".prefs-{os.getpid()}-{threading.get_ident()}")
+        part.write_text(json.dumps(prefs), "utf-8")
+        os.replace(part, path)  # never half written, even if two windows save at once
     except OSError:
         pass  # still applies to this run

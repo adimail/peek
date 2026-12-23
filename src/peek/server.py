@@ -1,34 +1,43 @@
 """A small local web server. Every URL starts with a random token."""
+import gzip
 import hashlib
 import hmac
-import os
-import re
 import html
 import json
 import mimetypes
+import os
+import re
 import secrets
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from functools import lru_cache
+from http.server import BaseHTTPRequestHandler
+from itertools import islice
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import diffview, git, media
 from . import prefs as preferences
 from .cache import RenderCache
-from .render import RENDERERS, Preview, render_code, render_dir
-from .tree import BLOCKED, build_tree
+from .media import Preview
+from .tree import build_tree, secret
+from .web import Server
 
 STATIC = Path(__file__).parent / "static"
 ASSETS = {p.name: p for folder in ("vendor", "app") for p in (STATIC / folder).glob("*")
           if p.suffix in (".css", ".js", ".woff2")}
 SANDBOX = "sandbox allow-scripts allow-popups"
 CHUNK = 4 * 1024 * 1024
+WARM = 8_000_000  # bigger files are not prepared just because the pointer is over them
 # Python's table misses some of these on some systems, and browsers are picky.
 TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
          ".mkv": "video/x-matroska", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".flac": "audio/flac",
          ".opus": "audio/ogg", ".avif": "image/avif", ".webp": "image/webp", ".woff2": "font/woff2",
-         ".md": "text/plain; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript"}
+         ".md": "text/plain; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
+         ".cjs": "text/javascript", ".css": "text/css", ".json": "application/json",
+         ".svg": "image/svg+xml", ".wasm": "application/wasm", ".pdf": "application/pdf"}
+PROBLEMS = {404: "This file is not here any more.", 403: "This address is not for peek."}
 
 
 FAVICON = ('<link rel="icon" href="data:image/svg+xml,'
@@ -39,10 +48,28 @@ FAVICON = ('<link rel="icon" href="data:image/svg+xml,'
 
 def version(path):
     """Changes whenever the file (or, for HTML, a sibling asset) changes."""
-    files = [path]
+    newest = path.stat().st_mtime_ns
     if path.suffix.lower() in (".html", ".htm"):
-        files += [p for p in path.parent.iterdir() if p.suffix in (".css", ".js")]
-    return str(max(p.stat().st_mtime_ns for p in files))
+        with os.scandir(path.parent) as near:
+            for entry in islice(near, 2000):
+                if entry.name.endswith((".css", ".js")):
+                    try:
+                        newest = max(newest, entry.stat().st_mtime_ns)
+                    except OSError:
+                        pass  # a broken link, or gone since
+    return str(newest)
+
+
+def renderers():
+    """Everything that turns files into pages. Slow to load, so peek starts without it."""
+    from . import render
+    return render
+
+
+@lru_cache(maxsize=None)
+def asset(name, packed):
+    data = ASSETS[name].read_bytes()
+    return gzip.compress(data, 6) if packed else data
 
 
 def send_part(handler, file, start, count):
@@ -71,7 +98,11 @@ class Handler(BaseHTTPRequestHandler):
     cache: RenderCache
     prefs: dict
     hub: object  # sharing, see share.py
+    warming = threading.Semaphore(1)
 
+    hosts = ("127.0.0.1", "localhost", "[::1]")  # the names a browser may know this server by
+    compress = False  # on this computer that only costs time
+    server_version, sys_version = "peek", ""
     protocol_version = "HTTP/1.1"  # keep connections open between requests
     disable_nagle_algorithm = True  # and do not hold back small responses
     started = False
@@ -83,32 +114,70 @@ class Handler(BaseHTTPRequestHandler):
         self.started = True
         super().send_response(*args)
 
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
+
+    def send_error(self, code, message=None, explain=None):
+        """A plain page that also looks right in the dark."""
+        text = message or PROBLEMS.get(code, "That did not work.")
+        # In the app, look again now and then: the file may come back.
+        again = ("<meta http-equiv=refresh content=2>"
+                 if code == 404 and self.headers.get("Sec-Fetch-Dest") == "iframe" else "")
+        body = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+                f"{again}<title>peek</title><style>:root{{color-scheme:light dark}}body{{font:17px/1.5 system-ui;"
+                "display:grid;place-content:center;min-height:90vh;text-align:center;padding:24px}</style>"
+                f"<p>{html.escape(text)}").encode()
+        self.close_connection = True
+        self.send_response(code)
+        self.send_header("Connection", "close")
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Security-Policy", f"default-src 'none'; style-src 'unsafe-inline'; {SANDBOX}")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
     @property
     def base(self):
         return f"http://127.0.0.1:{self.server.server_address[1]}/{self.token}/"
 
     def resolve(self, rel):
-        path = (self.root / rel).resolve()
-        if path != self.root and self.root not in path.parents:
+        """The real path of something inside the folder, or None."""
+        if Path(rel).anchor:  # like C:/ or //server/share, which must not even be looked up
             return None
-        if BLOCKED & set(path.relative_to(self.root).parts):
+        try:
+            path = (self.root / rel).resolve()
+            if path != self.root and self.root not in path.parents:
+                return None
+            if any(secret(part) for part in (*Path(rel).parts, *path.relative_to(self.root).parts)):
+                return None
+            return path if path.exists() else None
+        except (OSError, ValueError, RuntimeError):  # not a name at all, or links in a circle
             return None
-        return path if path.exists() else None
 
-    def send(self, body, ctype, csp=SANDBOX, cors=False, cache=False):
+    def send(self, body, ctype, csp=SANDBOX, cors=False, cache=False, packed=False):
         if isinstance(body, str):
             body = body.encode("utf-8", "replace")
+        if len(body) > 2000 and not packed and self.packs:
+            body, packed = gzip.compress(body, 4), True
         self.send_response(200)
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
         if csp:
             self.send_header("Content-Security-Policy", csp)
         if cors:
             self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
+
+    @property
+    def packs(self):
+        return self.compress and "gzip" in self.headers.get("Accept-Encoding", "")
 
     def sign(self, folder_rel):
         return hmac.new(self.secret, folder_rel.encode("utf-8", "surrogateescape"),
@@ -126,10 +195,12 @@ class Handler(BaseHTTPRequestHandler):
     def send_file(self, path, csp=SANDBOX, cors=False, download=False):
         """Stream a file, honouring Range requests so video can seek."""
         with path.open("rb") as f:
-            size = os.fstat(f.fileno()).st_size
+            stat = os.fstat(f.fileno())
+            size, tag = stat.st_size, f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
             start, end, status = 0, size - 1, 200
-            match = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
-            if match and any(match.groups()):
+            match = re.fullmatch(r"bytes=(\d{0,18})-(\d{0,18})", self.headers.get("Range", ""))
+            # A download that goes on after a break must not mix two versions of a file.
+            if match and any(match.groups()) and self.headers.get("If-Range", tag) == tag:
                 if match[1]:
                     start = int(match[1])
                     end = min(int(match[2]), size - 1) if match[2] else size - 1
@@ -147,13 +218,13 @@ class Handler(BaseHTTPRequestHandler):
                              or "application/octet-stream")
             self.send_header("Content-Length", str(max(end - start + 1, 0)))
             self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", tag)
             if status == 206:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Referrer-Policy", "no-referrer")
             if download:
                 self.send_header("Content-Disposition",
-                                 f"attachment; filename*=UTF-8''{quote(path.name, errors='replace')}")
+                                 f"attachment; filename*=UTF-8''{quote(path.name, errors='surrogateescape')}")
             if csp:
                 self.send_header("Content-Security-Policy", csp)
             if cors:
@@ -174,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def script(self, name, nonce="peek", **data):
         attrs = "".join(f' data-{k}="{html.escape(v)}"' for k, v in data.items())
-        return f'<script src="{self.base}~peek/{name}" nonce="{nonce}"{attrs}></script>'
+        return f'<script defer src="{self.base}~peek/{name}" nonce="{nonce}"{attrs}></script>'
 
     def style(self, name):
         return f'<link rel="stylesheet" href="{self.base}~peek/{name}">'
@@ -185,7 +256,7 @@ class Handler(BaseHTTPRequestHandler):
         rel = "" if rel == "." else rel
         return self.script("page.js", nonce, rel=rel, version=version(path),
                            size="" if path.is_dir() else media.human(path.stat().st_size),
-                           api=f"{self.base}~peek/version?path={quote(rel, errors='replace')}", **data)
+                           api=f"{self.base}~peek/version?path={quote(rel, errors='surrogateescape')}", **data)
 
     def chunk_url(self, path):
         """Where a page gets the rest of a large file. Signed, like data_url."""
@@ -195,11 +266,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def page(self, path, preview, live=None):
         nonce = secrets.token_urlsafe(12)
-        body, data = preview.body, {"kind": preview.kind}
+        body = preview.body
+        # The key proves to the app that a message is from one of our own pages,
+        # not from an HTML file that is being previewed.
+        data = {"kind": preview.kind, "key": self.sign("page")}
         if 'class="mermaid"' in body:
             data["mermaid"] = f"{self.base}~peek/mermaid.min.js"
         if 'data-copy="section"' in body:
-            data["source"] = self.data_url(path.parent) + quote(path.name, errors="replace")
+            data["source"] = self.data_url(path.parent) + quote(path.name, errors="surrogateescape")
         if preview.stream:
             data["chunks"] = self.chunk_url(path)
         extra = self.script("viewer3d.js", nonce) if 'id="stage3d"' in body else ""
@@ -207,25 +281,32 @@ class Handler(BaseHTTPRequestHandler):
         look = "".join(f' data-{k}="{str(self.prefs[k]).lower()}"' for k in ("theme", "font", "wide"))
         bar = self.bar(path)
         script = (live(nonce, **data) if live else self.live_script(path, nonce, **data))
+        style = f'<style nonce="{nonce}">{preview.style}</style>' if preview.style else ""
+        # Scripts go before the file's own content. After it, an unfinished tag
+        # in the file could swallow them, nonce and all.
         doc = (f'<!doctype html><html{look} style="--size:{self.prefs["size"]}px" '
                f'class="{preview.kind}{" shared" if bar else ""}"><meta charset="utf-8">'
                f'<meta name="viewport" content="width=device-width,viewport-fit=cover">'
                f'<title>{html.escape(path.name)}</title>{FAVICON}{self.style("page.css")}'
-               f'{bar}<main>{body}</main>{script}{extra}')
-        # Only our own scripts run on rendered pages, never one inside the file,
-        # so it is safe to let links open as ordinary tabs.
+               f'{style}{script}{extra}{bar}<main>{body}</main>')
+        # Only our own scripts and style sheets work on rendered pages, never one
+        # inside the file, so it is safe to let links open as ordinary tabs. (A
+        # style sheet could read the signed addresses above and send them away.)
+        own = f"{self.base}~peek/"
         self.send(doc, "text/html; charset=utf-8",
-                  f"default-src 'none'; img-src * data: blob:; media-src *; font-src {self.base}~peek/; "
-                  f"style-src 'unsafe-inline' {self.base}~peek/; script-src 'nonce-{nonce}'; "
-                  f"connect-src {self.base}~peek/ blob: data:; {SANDBOX} allow-popups-to-escape-sandbox "
-                  "allow-downloads")
+                  f"default-src 'none'; img-src * data: blob:; media-src *; font-src {own}; "
+                  f"style-src 'unsafe-inline' {own}; style-src-elem 'nonce-{nonce}' {own}; "
+                  f"style-src-attr 'unsafe-inline'; script-src 'nonce-{nonce}'; "
+                  f"connect-src {own} blob: data:; base-uri 'none'; form-action 'none'; "
+                  f"frame-ancestors {self.base.rsplit('/', 2)[0]}; {SANDBOX} "
+                  "allow-popups-to-escape-sandbox allow-downloads")
 
     def changes(self):
         """Uncommitted changes, without the files that are never served."""
         found = git.changes(self.root)
         if found is None:
             return None
-        return {p: v for p, v in found.items() if not BLOCKED & set(p.split("/"))}
+        return {p: v for p, v in found.items() if not any(map(secret, p.split("/")))}
 
     def diff_page(self, rel):
         changes = self.changes()
@@ -233,7 +314,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(404, "Not a git repository")
         digest = diffview.version(self.root, changes, rel)  # before rendering, never after
         body = diffview.render(self.root, changes, rel)
-        api = f"{self.base}~peek/diffversion?path={quote(rel)}"
+        api = f"{self.base}~peek/diffversion?path={quote(rel, errors='surrogateescape')}"
         self.page(Path(rel or "All changes"), Preview(body), lambda nonce, **data: self.script(
             "page.js", nonce, rel=rel, view="diff", version=digest, api=api, **data))
 
@@ -245,7 +326,8 @@ class Handler(BaseHTTPRequestHandler):
         readme = next((p.name for p in sorted(path.iterdir())
                        if p.name.lower() == "readme.md" and p.is_file()), "")
         config = {"base": f"/{self.token}/", "folder": rel, "title": path.name or str(path),
-                  "start": rel + readme, "changes": self.start_changes, "prefs": self.prefs}
+                  "start": rel + readme, "changes": self.start_changes, "prefs": self.prefs,
+                  "key": self.sign("page")}
         theme = self.prefs["theme"]
         doc = (f'<!doctype html><html lang="en" data-theme="{theme}"><meta charset="utf-8">'
                f'<meta name="viewport" content="width=device-width">'
@@ -253,9 +335,9 @@ class Handler(BaseHTTPRequestHandler):
                f'<div id="root" data-config="{html.escape(json.dumps(config))}"></div>'
                f'<script type="module" src="{self.base}~peek/app.js" nonce="{nonce}"></script>')
         self.send(doc, "text/html; charset=utf-8",
-                  f"default-src 'none'; style-src 'self' 'unsafe-inline'; img-src data:; "
+                  f"default-src 'none'; style-src 'self'; img-src data:; "
                   f"font-src 'self'; script-src 'nonce-{nonce}'; connect-src 'self'; "
-                  f"frame-src 'self' https: http:; frame-ancestors 'none'; base-uri 'none'")
+                  f"frame-src 'self' https: http:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 
     def tree(self, path, known):
         """Tree and git changes, or only their digest when the app has them already."""
@@ -278,14 +360,15 @@ class Handler(BaseHTTPRequestHandler):
         if name in ASSETS:
             ctype = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                      ".woff2": "font/woff2"}[ASSETS[name].suffix]
-            return self.send(ASSETS[name].read_bytes(), ctype, csp=None, cors=True, cache=True)
+            packed = self.packs and not name.endswith(".woff2")
+            return self.send(asset(name, packed), ctype, csp=None, cors=True, cache=True, packed=packed)
         if name.startswith("data/"):
             return self.data(name)
         if name.startswith("chunk/"):
             return self.chunk(name)
         if name == "share":
             return self.send(json.dumps(self.hub.state()), "application/json")
-        rel = parse_qs(query).get("path", [""])[0]
+        rel = parse_qs(query, errors="surrogateescape").get("path", [""])[0]
         if name == "diff":
             return self.diff_page(rel)
         if name == "diffversion":
@@ -294,11 +377,20 @@ class Handler(BaseHTTPRequestHandler):
         path = self.resolve(rel)
         if path and name == "version":
             return self.send(version(path), "text/plain", cors=True)
+        if name == "version":  # the page may see that the file is gone, as when an editor saves
+            self.send_response(404)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
         if path and name == "tree" and path.is_dir():
             return self.tree(path, parse_qs(query).get("known", [""])[0])
         if path and name == "warm" and path.is_file():  # the pointer is over this file
-            if path.suffix.lower() not in (".html", ".htm"):
-                self.preview_of(path)
+            small = path.suffix.lower() not in (".html", ".htm") and path.stat().st_size < WARM
+            if small and self.warming.acquire(blocking=False):  # one at a time, or a click would wait
+                try:
+                    self.preview_of(path)
+                finally:
+                    self.warming.release()
             return self.send("", "text/plain")
         self.send_error(404)
 
@@ -312,7 +404,7 @@ class Handler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(signature.encode(), self.sign(folder_rel).encode()):
             return self.send_error(404)
         folder = self.resolve(folder_rel)
-        path = self.resolve(f"{folder_rel}/{unquote(rest)}")
+        path = self.resolve(f"{folder_rel}/{unquote(rest, errors='surrogateescape')}")
         if not folder or not path or folder not in path.parents or not path.is_file():
             return self.send_error(404)
         self.send_file(path, cors=True)
@@ -339,23 +431,27 @@ class Handler(BaseHTTPRequestHandler):
     def render(self, path):
         """The Preview of a file, or None to send the file itself."""
         ext = path.suffix.lower()
-        if ext in RENDERERS:
-            return RENDERERS[ext](path)
+        ours = renderers()
+        if ext in ours.RENDERERS:
+            return ours.RENDERERS[ext](path)
         renderer = media.RENDERERS.get(ext)
         ctx = media.Ctx(path, self.data_url(path.parent))
         if renderer:
             if renderer in media.SIZE_LIMITED and path.stat().st_size > media.MAX_DOC:
-                return (ext == ".json" and render_code(path)) or Preview(media.render_binary(ctx), "binary")
+                return (ext == ".json" and ours.render_code(path)) or Preview(media.render_binary(ctx), "binary")
             try:
-                return Preview(renderer(ctx), "full" if renderer in media.FULL else "doc")
+                made = renderer(ctx)
+                if isinstance(made, Preview):
+                    return made
+                return Preview(made, "full" if renderer in media.FULL else "doc")
             except Exception as e:  # a damaged or unusual file
                 if renderer is media.render_json:
-                    return render_code(path)  # e.g. JSON with comments
+                    return ours.render_code(path)  # e.g. JSON with comments
                 return Preview(f'<p class="problem">Could not preview this file: '
                                f'{html.escape(str(e))}</p>{media.render_binary(ctx)}', "binary")
         if ext == ".pdf":
             return None
-        return render_code(path) or Preview(media.render_binary(ctx), "binary")
+        return ours.render_code(path) or Preview(media.render_binary(ctx), "binary")
 
     @property
     def opened(self):
@@ -375,7 +471,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.redirect(url.path + "/")
             if self.headers.get("Sec-Fetch-Dest", "document") == "document":
                 return self.shell(path)
-            return self.page(path, render_dir(path, path == self.root))
+            return self.page(path, renderers().render_dir(path, path == self.root))
         query = parse_qs(url.query)
         download = "download" in query
         if self.opened and "raw" not in query and not download:
@@ -394,7 +490,7 @@ class Handler(BaseHTTPRequestHandler):
         length = self.headers.get("Content-Length", "")
         actions = {f"/{self.token}/~peek/prefs": self.save_prefs, f"/{self.token}/~peek/share": self.act}
         if (self.path not in actions or not length.isdigit() or int(length) > 4096
-                or self.headers.get("Origin") != f"http://{self.headers.get('Host')}"):
+                or self.foreign() or self.headers.get("Origin") != f"http://{self.headers.get('Host')}"):
             return self.send_error(404)
         try:
             data = json.loads(self.rfile.read(int(length)))
@@ -415,26 +511,39 @@ class Handler(BaseHTTPRequestHandler):
             result = {"error": str(e) or "That did not work"}
         self.send(json.dumps(result), "application/json")
 
+    def foreign(self):
+        """True when the browser thinks it talks to some other site. That is how a
+        web page gets around the rule that sites cannot read each other."""
+        host = re.sub(r":\d*$", "", self.headers.get("Host", "")).lower()
+        return bool(self.hosts and host and host not in self.hosts)
+
     def do_GET(self):
         self.started = False
-        url = urlsplit(self.path)
-        _, token, rel = (url.path.split("/", 2) + ["", ""])[:3]
-        if not secrets.compare_digest(token.encode(), self.token.encode()):
-            return self.send_error(404)
         try:
-            if rel.startswith("~peek/"):
-                return self.internal(rel[len("~peek/"):], url.query)
-            path = self.resolve(unquote(rel))
-            if not path:
-                return self.send_error(404, "Not found")
-            self.preview(url, path)
-        except ConnectionError:
+            if self.foreign():
+                return self.send_error(403)
+            url = urlsplit(self.path)
+            _, token, rel = (url.path.split("/", 2) + ["", ""])[:3]
+            self.answer(url, token, rel)
+        except (ConnectionError, TimeoutError):
             self.close_connection = True  # the browser gave up on this request
-        except OSError:
+        except Exception as e:
+            if not isinstance(e, OSError):
+                print(f"peek: {type(e).__name__} at {self.path.split('?')[0][-80:]!r}: {e}", file=sys.stderr)
             if self.started:  # too late for an error page
                 self.close_connection = True
             else:
-                self.send_error(500, "Could not read file")
+                self.send_error(500, "This file could not be read.")
+
+    def answer(self, url, token, rel):
+        if not secrets.compare_digest(token.encode(), self.token.encode()):
+            return self.send_error(404, "Nothing is here.")
+        if rel.startswith("~peek/"):
+            return self.internal(rel[len("~peek/"):], url.query)
+        path = self.resolve(unquote(rel, errors="surrogateescape"))
+        if not path:
+            return self.send_error(404)
+        self.preview(url, path)
 
 
 class LazyHub:
@@ -461,6 +570,6 @@ def make_server(target, port=0, trust=False, show_all=False, start_changes=False
         "trust": trust, "show_all": show_all, "start_changes": start_changes,
         "secret": secrets.token_bytes(32), "cache": RenderCache(), "prefs": preferences.load(),
         "hub": LazyHub(show_all)})
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
-    rel = "" if target.is_dir() else quote(target.name)
+    server = Server(("127.0.0.1", port), handler)
+    rel = "" if target.is_dir() else quote(target.name, errors="surrogateescape")
     return server, f"http://127.0.0.1:{server.server_address[1]}/{handler.token}/{rel}"

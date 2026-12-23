@@ -111,11 +111,33 @@ async function main() {
   const mixer = clips?.length ? new THREE.AnimationMixer(object) : null;
   if (mixer) mixer.clipAction(clips[0]).play();
 
+  // Draws only when something moves. A still model costs nothing.
+  const clock = new THREE.Timer();
+  let queued = false, last = 0, pace = 16, ratio = Math.min(devicePixelRatio, 2);
+  const ask = () => { if (!queued) { queued = true; requestAnimationFrame(draw); } };
+  const draw = now => {
+    queued = false;
+    if (now - last < 200) pace += (now - last - pace) * .1;
+    last = now;
+    if (pace > 30 && ratio > 1) { // too much for this computer, so use fewer pixels
+      ratio = Math.max(1, ratio * .75);
+      pace = 16;
+      renderer.setPixelRatio(ratio);
+      resize();
+    }
+    clock.update();
+    mixer?.update(clock.getDelta());
+    if (controls.update() || controls.autoRotate || mixer) ask();
+    renderer.render(scene, camera);
+  };
+  controls.addEventListener("change", ask);
+
   const resize = () => {
     const {clientWidth: cw, clientHeight: ch} = stage;
     renderer.setSize(cw, ch, false);
     camera.aspect = cw / ch || 1;
     camera.updateProjectionMatrix();
+    ask();
   };
   new ResizeObserver(resize).observe(stage);
   resize();
@@ -123,22 +145,15 @@ async function main() {
   const toggle = (id, fn, on = false) => {
     const button = document.getElementById(id);
     button.classList.toggle("on", on);
-    button.onclick = () => fn(button.classList.toggle("on"));
+    button.onclick = () => { fn(button.classList.toggle("on")); ask(); };
   };
   toggle("wire", on => holder.traverse(o => {
     for (const m of [].concat(o.material || [])) m.wireframe = on;
   }));
   toggle("grid", on => { grid.visible = on; }, true);
   toggle("spin", on => { controls.autoRotate = on; });
-  document.getElementById("reset").onclick = reset;
+  document.getElementById("reset").onclick = () => { reset(); ask(); };
 
-  const clock = new THREE.Timer();
-  renderer.setAnimationLoop(() => {
-    clock.update();
-    mixer?.update(clock.getDelta());
-    controls.update();
-    renderer.render(scene, camera);
-  });
   stage.classList.add("ready");
 }
 

@@ -8,6 +8,7 @@ export interface Config {
   start: string;
   changes: boolean;
   prefs: Prefs;
+  key: string;     // our own pages know it too
 }
 export type View = "preview" | "diff";
 /** What the preview shows. rel is relative to the served folder; "" is the folder itself. */
@@ -21,9 +22,9 @@ export const config: Config = JSON.parse(document.getElementById("root")!.datase
 export const api = config.base + "~peek/";
 export const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-const encode = (s: string) => {
-  try { return encodeURIComponent(s); } catch { return encodeURIComponent(s.replace(/[\ud800-\udfff]/g, "?")); }
-};
+// On Linux a name can hold bytes that are not text. Python hands them over as \udc80 to \udcff.
+const encode = (s: string) => Array.from(s, c => /^[\udc80-\udcff]$/.test(c) ? "%" + (c.charCodeAt(0) & 255).toString(16)
+  : /^[\ud800-\udfff]$/.test(c) ? "?" : encodeURIComponent(c)).join("");
 export const fileUrl = (rel: string) => config.base + rel.split("/").map(encode).join("/");
 export const placeUrl = ({rel, view, hash = ""}: Place) =>
   view === "diff" ? `${api}diff?path=${encode(rel)}` : fileUrl(rel) + hash;

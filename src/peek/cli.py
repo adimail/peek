@@ -2,6 +2,7 @@
 import argparse
 import os
 import sys
+import threading
 import time
 import webbrowser
 from pathlib import Path
@@ -24,8 +25,20 @@ def main():
     preview_command(args)
 
 
+def more_files():
+    """Every connection and open file counts, and macOS allows only 256 at first."""
+    try:
+        import resource
+        now, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if now != resource.RLIM_INFINITY and now < 4096:
+            wanted = 4096 if most == resource.RLIM_INFINITY else min(4096, most)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (wanted, most))
+    except (ImportError, OSError, ValueError):
+        pass
+
+
 def preview_command(args):
-    from .server import make_server
+    from .server import make_server, renderers
 
     ap = argparse.ArgumentParser(
         prog="peek", description="Preview files in your browser, with live reload.",
@@ -44,11 +57,15 @@ def preview_command(args):
     try:
         server, url = make_server(args.target, args.port, args.trust, args.all,
                                   args.changes)
-    except OSError as e:
-        sys.exit(f"peek: could not start on port {args.port}: {e.strerror}")
+    except (OSError, OverflowError) as e:
+        sys.exit(f"peek: could not start on port {args.port}: {getattr(e, 'strerror', None) or 'no such port'}")
     print(f"Previewing at {url}\nPress Ctrl+C to stop.", flush=True)
+    more_files()
+    # Not in the way of each other: some systems open the browser right here in
+    # the terminal, and the renderers take a moment to load.
     if not args.no_open:
-        webbrowser.open(url)
+        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+    threading.Thread(target=renderers, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -60,8 +77,9 @@ def preview_command(args):
 
 def _line(verb, title, done, total, speed):
     from .media import human
+    from .net import printable
     percent = f"{done / total:4.0%}" if total else "100%"
-    text = f"{verb} {title[:40]}  {percent}  {human(done)}  {human(speed)}/s"
+    text = f"{printable(verb)} {printable(title, 40)}  {percent}  {human(done)}  {human(speed)}/s"
     print(f"\r\033[K{text}" if sys.stdout.isatty() else text, end="", flush=True)
 
 
@@ -76,6 +94,7 @@ def share_command(args):
     path = Path(args.path).resolve()
     if not path.exists():
         sys.exit(f"peek: no such file or folder: {args.path}")
+    more_files()
     hub = Hub(args.all)
     share = hub.start_share(path)
     links, info = hub.links(share), hub.share_info(share)
@@ -112,18 +131,17 @@ def _follow(download):
         if sys.stdout.isatty() and download.status == "running":
             p = download.progress
             _line("Receiving", download.title, p.done, p.total, p.speed())
+    from .net import printable
     p = download.progress
     if download.status == "done":
         _line("Received", download.title, p.done, p.total, p.speed())
         print(f"\nSaved to {download.path}", flush=True)
         return True
-    print(f"\npeek: {download.error or download.status}", file=sys.stderr)
+    print(f"\npeek: {printable(download.error or download.status, 300)}", file=sys.stderr)
     return False
 
 
 def get_command(args):
-    import threading
-
     from . import net
     from .receive import Download
 

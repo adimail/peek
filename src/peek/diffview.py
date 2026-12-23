@@ -6,7 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import git
 
-MAX_LINES = 3000  # per file
+MAX_LINES = 3000  # of one file
+MAX_EACH = 500  # of each file, when all are shown together
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)")
 NAMES = {"M": "modified", "A": "added", "D": "deleted", "R": "renamed", "U": "untracked"}
 
@@ -50,7 +51,7 @@ def _new_file_rows(path):
     return [_row("add", "", i, "+" + line) for i, line in enumerate(lines, 1)]
 
 
-def file_diff(folder, rel, letter, paths, base):
+def file_diff(folder, rel, letter, paths, base, most=MAX_LINES):
     if letter == "U":
         path = (folder / rel).resolve()
         inside = folder in path.parents and path.is_file()  # not a link leading elsewhere
@@ -59,8 +60,9 @@ def file_diff(folder, rel, letter, paths, base):
         rows = _patch_rows(git.diff(folder, paths, base))
     added = sum(r.startswith('<tr class="add"') for r in rows)
     removed = sum(r.startswith('<tr class="del"') for r in rows)
-    if len(rows) > MAX_LINES:
-        rows = rows[:MAX_LINES] + [_row("hunk", "", "", "… diff cut off here")]
+    if len(rows) > most:
+        rows = rows[:most] + [_row("hunk", "", "", "… cut off here" if most == MAX_LINES else
+                                   "… cut off here. Choose the file on the left to see more.")]
     body = (f'<table>{"".join(rows)}</table>' if rows
             else '<p class="empty">No line changes.</p>')
     return (f'<details class="diff" open><summary><span class="badge {letter}">{NAMES[letter]}</span> '
@@ -87,7 +89,8 @@ def render(folder, changes, rel=""):
     names = [name for name in selected[:100] if name in changes]
     base = git.head(folder)
     with ThreadPoolExecutor(8) as pool:  # mostly waiting for git
-        parts = list(pool.map(lambda n: file_diff(folder, n, *changes[n], base), names))
+        most = MAX_LINES if rel else MAX_EACH
+        parts = list(pool.map(lambda n: file_diff(folder, n, *changes[n], base, most), names))
     if len(selected) > 100:
         parts.append('<p class="empty">Showing the first 100 files.</p>')
     body = "".join(parts) or '<p class="empty">No uncommitted changes.</p>'

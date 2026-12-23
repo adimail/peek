@@ -15,11 +15,12 @@ interface Props {
   onPlace: (place: Place, info: PageInfo) => void; // a page announced itself
   onOpen: (place: Place) => void;                  // a link was followed
   onKey: (key: string) => void;
+  onChanged: () => void;                           // the open file was saved
 }
 
 let count = 0;
 
-export const Preview = forwardRef<PreviewHandle, Props>(function Preview({onPlace, onOpen, onKey}, ref) {
+export const Preview = forwardRef<PreviewHandle, Props>(function Preview({onPlace, onOpen, onKey, onChanged}, ref) {
   const [frames, setFrames] = useState<Frame[]>([]);
   const [live, setLive] = useState(0);
   const [slow, setSlow] = useState(false);
@@ -62,11 +63,16 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({onPlac
 
   useEffect(() => {
     const listen = (e: MessageEvent<FromPage>) => {
+      // Pages here are sandboxed, or ours. A frame that has gone to another site has no say.
+      if (e.origin !== "null" && e.origin !== location.origin) return;
       const id = [...elements.current].find(([, el]) => el.contentWindow === e.source)?.[0];
       const {frames, live} = state.current;
       const frame = frames.find(f => f.id === id), message = e.data;
       if (!frame || !message || typeof message.peek !== "string") return;
+      // An HTML file in the preview can send anything it likes, so it gets to do little.
+      const ours = message.by === config.key;
       if (message.peek === "ready" && typeof message.rel === "string") {
+        if (!ours && !/\.html?$/i.test(message.rel)) return;
         const place: Place = {rel: message.rel, view: message.view === "diff" ? "diff" : "preview"};
         if (frame.id !== live && frame.id !== frames.at(-1)!.id) return;
         // Another tab may have changed the saved look since this app started.
@@ -80,8 +86,8 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({onPlac
       } else if (message.peek === "settled") reveal(frame.id);
       else if (frame.id !== live) return;
       else if (message.peek === "scroll") scrolls.current.set(placeUrl({...frame.place, hash: ""}), Number(message.y) || 0);
-      else if (message.peek === "changed") show({...frame.place, hash: ""}, {scroll: Number(message.y) || 0, quiet: true});
-      else if (message.peek === "key") onKey(String(message.key));
+      else if (message.peek === "changed") { onChanged(); show({...frame.place, hash: ""}, {scroll: Number(message.y) || 0, quiet: true}); }
+      else if (message.peek === "key") { if (ours || message.key === "b" || message.key === "k") onKey(message.key); }
       else if (message.peek === "open") {
         let url: URL;
         try { url = new URL(String(message.href)); } catch { return; }
@@ -94,7 +100,7 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({onPlac
     };
     addEventListener("message", listen);
     return () => removeEventListener("message", listen);
-  }, [onPlace, onOpen, onKey, reveal, show]);
+  }, [onPlace, onOpen, onKey, onChanged, reveal, show]);
 
   const name = newest?.place.rel.split("/").filter(Boolean).pop();
   return (

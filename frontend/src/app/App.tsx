@@ -27,36 +27,47 @@ const remembered = (): Set<string> => {
 const notText = /\.(docx|xlsx|xlsm|zip|jar|whl|tar|tgz|gz|bz2|xz|ttf|otf|woff2?|pdf|ico|exe|bin|dmg|so|dylib|dll|pyc)$/i;
 const media = /\.(png|jpe?g|gif|webp|avif|bmp|mp4|webm|mov|m4v|ogv|mkv|avi|mp3|wav|ogg|m4a|flac|aac|opus|stl|glb|3mf)$/i;
 
-/** Asks for the tree again and again, but gets an answer in full only when it changed. */
+/** Asks for the tree again and again, but gets an answer in full only when it changed.
+    Less often the longer nothing happens, and at once when something may have. */
 function useTree() {
+  const look = useRef(() => {});
   const [nodes, setNodes] = useState<Node[] | null>(null);
   const [changes, setChanges] = useState<Map<string, string> | null>(null);
   useEffect(() => {
-    let digest = "", timer = 0, stopped = false, busy = false;
+    let digest = "", timer = 0, stopped = false, busy = false, still = 0, asked = 0;
     const refresh = async () => {
       if (busy || stopped) return;
       busy = true;
       clearTimeout(timer);
-      const began = performance.now();
+      const began = asked = performance.now();
       try {
         const r = await fetch(`${api}tree?path=${pathParam(config.folder || ".")}&known=${digest}`);
         const data: TreeData = await r.json();
+        still = data.tree ? 0 : still + 1;
         if (data.tree) {
           digest = data.digest;
           setNodes(data.tree);
           setChanges(data.changes ? new Map(data.changes) : null);
         }
-      } catch {}
+      } catch { still += 4; }
       busy = false;
-      // Big trees take longer to read, so ask for them less often.
-      if (!document.hidden) timer = window.setTimeout(refresh, Math.max(2000, (performance.now() - began) * 12));
+      // Big folders take longer to read, so ask for them less often.
+      const pause = Math.min(Math.max(2000, (performance.now() - began) * 25) * Math.min(1 + still / 8, 3), 30_000);
+      if (!document.hidden && !stopped) timer = window.setTimeout(refresh, pause);
     };
-    const back = () => { if (!document.hidden) refresh(); };
+    look.current = () => {
+      if (document.hidden) return;
+      still = 0;
+      clearTimeout(timer);
+      timer = window.setTimeout(refresh, Math.max(120, asked + 1500 - performance.now()));
+    };
+    const back = () => look.current();
     document.addEventListener("visibilitychange", back);
+    addEventListener("focus", back);
     refresh();
-    return () => { stopped = true; clearTimeout(timer); document.removeEventListener("visibilitychange", back); };
+    return () => { stopped = true; clearTimeout(timer); document.removeEventListener("visibilitychange", back); removeEventListener("focus", back); };
   }, []);
-  return {nodes, changes};
+  return {nodes, changes, look: useCallback(() => look.current(), [])};
 }
 
 function Tool({icon, label, onClick, done}: {icon: IconName; label: string; onClick: () => void; done?: boolean}) {
@@ -68,7 +79,7 @@ function Tool({icon, label, onClick, done}: {icon: IconName; label: string; onCl
 }
 
 export function App() {
-  const {nodes, changes} = useTree();
+  const {nodes, changes, look} = useTree();
   const [prefs, setPrefs] = useState<Prefs>(config.prefs);
   const [place, setPlace] = useState<Place>({rel: config.start, view: "preview"});
   const [info, setInfo] = useState<PageInfo>({kind: "", size: ""});
@@ -321,7 +332,7 @@ export function App() {
   return (
     <div className={"app" + (closed ? " closed" : "") + (narrow ? " narrow" : "")} ref={app} style={{"--w": prefs.width + "px"} as object}>
       {narrow && <div className="scrim" onClick={() => setDrawer(false)}/>}
-      <aside inert={closed}>
+      <aside inert={closed} onPointerEnter={look}>
         <header>
           <strong title={config.title}>{config.title}</strong>
           {tab === "files" && folders.length > 0 && (
@@ -403,7 +414,7 @@ export function App() {
               {share.shares.length > 0 && <i className={"live-dot" + (share.transfers.some(busy) ? " moving" : "")} role="img" aria-label="Sharing now"/>}
             </button>)}
         </header>
-        <Preview ref={preview} onPlace={onPlace} onOpen={go} onKey={onKey}/>
+        <Preview ref={preview} onPlace={onPlace} onOpen={go} onKey={onKey} onChanged={look}/>
       </section>
 
       {palette && <Palette commands={commands} files={files} recent={recent} onPick={openFile} onHover={warm} onClose={() => setPalette(false)}/>}

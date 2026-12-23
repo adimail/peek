@@ -8,6 +8,11 @@ import subprocess
 VIRTUAL = re.compile(r"^(lo|utun|tun|tap|docker|br-|bridge|veth|vmnet|vboxnet|awdl|llw|ap\d|zt|wg|tailscale)")
 
 
+def printable(text, length=60):
+    """Text from another computer, without codes that a terminal would obey."""
+    return "".join(c if c.isprintable() else "?" for c in text[:length])
+
+
 def computer_name():
     return re.sub(r"\.(local|lan|home)$", "", socket.gethostname()) or "Computer"
 
