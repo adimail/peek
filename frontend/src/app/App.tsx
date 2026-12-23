@@ -2,7 +2,7 @@ import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from
 import type {PointerEvent} from "react";
 import {flushSync} from "react-dom";
 import {Appearance} from "./Appearance";
-import {FileIcon, Icon} from "./icons";
+import {FileIcon, Icon, isText} from "./icons";
 import type {IconName} from "./icons";
 import {Help} from "./Help";
 import {api, calm, config, copyText, fileUrl, listFiles, listFolders, parents, pathParam, placeFromHash, placeHash, samePlace, savePrefs} from "./lib";
@@ -24,8 +24,6 @@ const remembered = (): Set<string> => {
   try { return new Set(JSON.parse(sessionStorage.getItem("open:" + config.base) ?? "[]")); } catch { return new Set(); }
 };
 
-const notText = /\.(docx|xlsx|xlsm|zip|jar|whl|tar|tgz|gz|bz2|xz|ttf|otf|woff2?|pdf|ico|exe|bin|dmg|so|dylib|dll|pyc)$/i;
-const media = /\.(png|jpe?g|gif|webp|avif|bmp|mp4|webm|mov|m4v|ogv|mkv|avi|mp3|wav|ogg|m4a|flac|aac|opus|stl|glb|3mf)$/i;
 
 /** Asks for the tree again and again, but gets an answer in full only when it changed.
     Less often the longer nothing happens, and at once when something may have. */
@@ -287,7 +285,7 @@ export function App() {
 
   const {rel, view} = place, letter = letters.get(rel);
   const isFile = !!rel && !rel.endsWith("/") && info.kind !== "dir";
-  const textual = ["doc", "code", "sheet", "html"].includes(info.kind) && !notText.test(rel);
+  const textual = ["doc", "code", "sheet", "html"].includes(info.kind) && isText(rel);
   const crumbs = rel.split("/").filter(Boolean), base = config.folder.split("/").filter(Boolean).length;
   const title = crumbs.at(-1);
   useEffect(() => { document.title = title ? `${title} · ${config.title}` : `${config.title} · peek`; }, [title]);
@@ -303,7 +301,7 @@ export function App() {
         ...(folder ? [{icon: "expand", label: "Expand everything inside", run: () => deep(clean, true)} as Item,
           {icon: "collapse", label: "Collapse everything inside", run: () => deep(clean, false)} as Item] : []),
       ] : [
-        ...(!notText.test(path) && !media.test(path)
+        ...(isText(path)
           ? [{icon: "copy", label: "Copy contents", run: () => copy("contents", contents(path), "Contents copied")} as Item] : []),
       ]),
       {icon: "link", label: "Copy path", run: () => copy("path", clean || ".", "Path copied")},

@@ -38,20 +38,32 @@ export const Icon = ({name, className = ""}: {name: IconName; className?: string
 );
 
 const groups: Partial<Record<IconName, string>> = {
-  text: "md markdown txt pdf docx rst",
-  code: "py js mjs ts jsx tsx json css scss html htm sh go rs c cpp h hpp java kt rb php swift lua sql toml yaml yml xml ipynb vue svelte",
-  image: "png jpg jpeg gif webp svg avif bmp ico",
+  text: "md markdown txt pdf docx rst doc dot rtf odt ott ppt pptx pptm pps ppsx pot potx odp epub fb2 mobi azw azw3 prc eml emlx msg mbox ics vcf",
+  code: "py js mjs ts jsx tsx json css scss html htm sh go rs c cpp h hpp java kt rb php swift lua sql toml yaml yml xml ipynb vue svelte jsonl ndjson plist mmd",
+  image: "png jpg jpeg gif webp svg avif bmp ico heic heif tif tiff psd psb jxl jp2 j2k tga dds hdr exr ppm pgm pbm pnm pam pfm pcx qoi icns xbm dcm cbz "
+    + "cr2 cr3 nef arw dng orf rw2 raf pef srw sketch xd fig kra ora procreate afdesign afphoto afpub dxf dwg geojson topojson gpx kml shp",
   video: "mp4 webm mov m4v ogv mkv avi",
   audio: "mp3 wav ogg m4a flac aac opus",
-  model: "stl obj glb gltf ply 3mf",
-  archive: "zip jar whl tar tgz gz bz2 xz",
-  table: "csv tsv xlsx xlsm",
+  model: "stl obj glb gltf ply 3mf step stp iges igs brep fcstd ifc fbx dae 3ds amf wrl lwo kmz usd usda usdc usdz vox drc vtk vtp pcd off splat las laz bvh "
+    + "pdb mol sdf cif xyz gcode blend f3d sldprt sldasm ipt iam skp 3dm",
+  archive: "zip jar whl tar tgz tbz tbz2 txz gz bz2 xz zst 7z rar iso deb rpm cab apk ipa war aar crx xpi vsix nupkg cpio ar a",
+  table: "csv tsv xlsx xlsm xls ods sqlite sqlite3 db parquet pq arrow feather h5 hdf5 nc mat npy npz safetensors gguf",
 };
+/** Those of them that are plain text, so their contents can be copied. */
+const written = new Set(("md markdown txt rst rtf eml mbox ics vcf fb2 csv tsv svg xbm dxf geojson topojson gpx kml obj gltf ply step stp iges igs brep ifc dae amf wrl usda off "
+  + "vtk vtp pcd bvh pdb mol sdf cif xyz gcode").split(" "));
+const bytes = /\.(ttf|otf|woff2?|exe|bin|dmg|so|dylib|dll|pyc|torrent)$/i;
 const byExtension = new Map(Object.entries(groups).flatMap(([icon, list]) =>
   list.split(" ").map(ext => [ext, icon as IconName] as const)));
 
+const extension = (path: string) => path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+export const isText = (path: string) => {
+  const ext = extension(path), kind = byExtension.get(ext);
+  return written.has(ext) || (!bytes.test(path) && (!kind || kind === "code"));
+};
+
 export function FileIcon({path}: {path: string}) {
   const name = path.endsWith("/") ? "folder"
-    : byExtension.get(path.slice(path.lastIndexOf(".") + 1).toLowerCase()) ?? "file";
+    : byExtension.get(extension(path)) ?? "file";
   return <Icon name={name} className={"kind-" + name}/>;
 }

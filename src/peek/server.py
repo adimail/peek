@@ -10,6 +10,7 @@ import re
 import secrets
 import sys
 import threading
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler
@@ -25,8 +26,11 @@ from .tree import build_tree, secret
 from .web import Server
 
 STATIC = Path(__file__).parent / "static"
-ASSETS = {p.name: p for folder in ("vendor", "app") for p in (STATIC / folder).glob("*")
-          if p.suffix in (".css", ".js", ".woff2")}
+ASSET_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+               ".woff2": "font/woff2", ".wasm": "application/wasm"}
+# Large ones are stored packed, as name.gz.
+ASSETS = {name: p for folder in ("vendor", "app") for p in (STATIC / folder).glob("*")
+          for name in [p.name[:-3] if p.suffix == ".gz" else p.name] if Path(name).suffix in ASSET_TYPES}
 SANDBOX = "sandbox allow-scripts allow-popups"
 CHUNK = 4 * 1024 * 1024
 WARM = 8_000_000  # bigger files are not prepared just because the pointer is over them
@@ -37,6 +41,7 @@ TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".
          ".md": "text/plain; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
          ".cjs": "text/javascript", ".css": "text/css", ".json": "application/json",
          ".svg": "image/svg+xml", ".wasm": "application/wasm", ".pdf": "application/pdf"}
+MODULES = {"viewer3d.js", "picture.js", "drawing.js", "table.js"}  # these load parts of themselves later
 PROBLEMS = {404: "This file is not here any more.", 403: "This address is not for peek."}
 
 
@@ -69,6 +74,8 @@ def renderers():
 @lru_cache(maxsize=None)
 def asset(name, packed):
     data = ASSETS[name].read_bytes()
+    if ASSETS[name].suffix == ".gz":
+        return data if packed else gzip.decompress(data)
     return gzip.compress(data, 6) if packed else data
 
 
@@ -157,10 +164,10 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError, RuntimeError):  # not a name at all, or links in a circle
             return None
 
-    def send(self, body, ctype, csp=SANDBOX, cors=False, cache=False, packed=False):
+    def send(self, body, ctype, csp=SANDBOX, cors=False, cache=False, packed=False, whole=False):
         if isinstance(body, str):
             body = body.encode("utf-8", "replace")
-        if len(body) > 2000 and not packed and self.packs:
+        if len(body) > 2000 and not packed and not whole and self.packs:
             body, packed = gzip.compress(body, 4), True
         self.send_response(200)
         if packed:
@@ -245,6 +252,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def script(self, name, nonce="peek", **data):
         attrs = "".join(f' data-{k}="{html.escape(v)}"' for k, v in data.items())
+        attrs += ' type="module"' if name in MODULES else ""
         return f'<script defer src="{self.base}~peek/{name}" nonce="{nonce}"{attrs}></script>'
 
     def style(self, name):
@@ -276,8 +284,9 @@ class Handler(BaseHTTPRequestHandler):
             data["source"] = self.data_url(path.parent) + quote(path.name, errors="surrogateescape")
         if preview.stream:
             data["chunks"] = self.chunk_url(path)
-        extra = self.script("viewer3d.js", nonce) if 'id="stage3d"' in body else ""
-        extra += self.script("viewers.js", nonce) if preview.kind == "full" else ""
+        extra = "".join(self.script(name, nonce) for name in preview.scripts)
+        # Decoders are WebAssembly, in background workers. Only pages that use one may run any.
+        decoders = ("'wasm-unsafe-eval'; worker-src blob:" if preview.scripts else "")
         look = "".join(f' data-{k}="{str(self.prefs[k]).lower()}"' for k in ("theme", "font", "wide"))
         bar = self.bar(path)
         script = (live(nonce, **data) if live else self.live_script(path, nonce, **data))
@@ -296,7 +305,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send(doc, "text/html; charset=utf-8",
                   f"default-src 'none'; img-src * data: blob:; media-src *; font-src {own}; "
                   f"style-src 'unsafe-inline' {own}; style-src-elem 'nonce-{nonce}' {own}; "
-                  f"style-src-attr 'unsafe-inline'; script-src 'nonce-{nonce}'; "
+                  f"style-src-attr 'unsafe-inline'; script-src 'nonce-{nonce}' {decoders}; "
                   f"connect-src {own} blob: data:; base-uri 'none'; form-action 'none'; "
                   f"frame-ancestors {self.base.rsplit('/', 2)[0]}; {SANDBOX} "
                   "allow-popups-to-escape-sandbox allow-downloads")
@@ -358,10 +367,9 @@ class Handler(BaseHTTPRequestHandler):
     def internal(self, name, query):
         """URLs under ~peek/: assets, the tree and file versions."""
         if name in ASSETS:
-            ctype = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-                     ".woff2": "font/woff2"}[ASSETS[name].suffix]
-            packed = self.packs and not name.endswith(".woff2")
-            return self.send(asset(name, packed), ctype, csp=None, cors=True, cache=True, packed=packed)
+            stored = ASSETS[name].suffix == ".gz" and "gzip" in self.headers.get("Accept-Encoding", "")
+            packed = stored or (self.packs and not name.endswith(".woff2"))
+            return self.send(asset(name, packed), ASSET_TYPES[Path(name).suffix], csp=None, cors=True, cache=True, packed=packed)
         if name.startswith("data/"):
             return self.data(name)
         if name.startswith("chunk/"):
@@ -434,24 +442,22 @@ class Handler(BaseHTTPRequestHandler):
         ours = renderers()
         if ext in ours.RENDERERS:
             return ours.RENDERERS[ext](path)
-        renderer = media.RENDERERS.get(ext)
         ctx = media.Ctx(path, self.data_url(path.parent))
-        if renderer:
-            if renderer in media.SIZE_LIMITED and path.stat().st_size > media.MAX_DOC:
-                return (ext == ".json" and ours.render_code(path)) or Preview(media.render_binary(ctx), "binary")
+        problem = damage = ""
+        for kind in media.kinds(path):
             try:
-                made = renderer(ctx)
-                if isinstance(made, Preview):
-                    return made
-                return Preview(made, "full" if renderer in media.FULL else "doc")
-            except Exception as e:  # a damaged or unusual file
-                if renderer is media.render_json:
-                    return ours.render_code(path)  # e.g. JSON with comments
-                return Preview(f'<p class="problem">Could not preview this file: '
-                               f'{html.escape(str(e))}</p>{media.render_binary(ctx)}', "binary")
-        if ext == ".pdf":
+                preview = kind(ctx)
+                if damage and preview.body.startswith("<article"):  # say why this is only second best
+                    preview.body = preview.body.replace(">", f'><p class="problem">Could not preview this fully: {html.escape(damage)}</p>', 1)
+                return preview
+            except media.Unfit as e:  # not what its name says, or too large
+                problem = problem or str(e)
+            except Exception as e:  # damaged or unusual
+                damage = damage or str(e) or type(e).__name__
+                problem = problem or damage
+        if ext == ".pdf" or media.is_pdf(path):
             return None
-        return ours.render_code(path) or Preview(media.render_binary(ctx), "binary")
+        return ours.render_code(path) or media.render_binary(ctx, problem)  # code is e.g. JSON with comments
 
     @property
     def opened(self):
@@ -474,15 +480,28 @@ class Handler(BaseHTTPRequestHandler):
             return self.page(path, renderers().render_dir(path, path == self.root))
         query = parse_qs(url.query)
         download = "download" in query
-        if self.opened and "raw" not in query and not download:
+        if self.opened and "raw" not in query and "inside" not in query and not download:
             if ext in (".html", ".htm"):
                 return self.send(path.read_bytes() + self.live_script(path).encode(),
                                  "text/html; charset=utf-8", None if self.trust else SANDBOX)
             preview = self.preview_of(path)
             if preview.kind != "file":
                 return self.page(path, preview)
+        if "inside" in query:
+            return self.inside(path, query["inside"][0])
         # Chrome's PDF viewer refuses to run inside a sandbox.
         self.send_file(path, None if ext == ".pdf" or self.trust else SANDBOX, download=download)
+
+    def inside(self, path, place):
+        """A picture that is part of another file, such as a page of a comic."""
+        from .pictures import read
+        try:
+            found = read(path, place)
+        except (KeyError, ValueError, RuntimeError, zipfile.BadZipFile, NotImplementedError):
+            found = None
+        if not found:
+            return self.send_error(404)
+        self.send(found[1], found[0], whole=True)  # pictures are packed already
 
     def do_POST(self):
         """Requests from the app itself. Pages in the preview have no such origin."""

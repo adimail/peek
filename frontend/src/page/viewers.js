@@ -75,13 +75,14 @@ if (player) {
 const stage = document.querySelector(".stage.image");
 if (stage) {
   const img = stage.querySelector("img"), out = stage.querySelector("output");
+  let shown = img, natural = null; // or a canvas, for pictures that picture.js had to read
   let scale = 1, x = 0, y = 0, fitted = true;
   const apply = () => {
-    img.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${scale})`;
+    shown.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${scale})`;
     out.textContent = Math.round(scale * 100) + "%";
   };
   const fit = () => {
-    const w = img.naturalWidth || 300, h = img.naturalHeight || 300;
+    const [w, h] = natural ?? [img.naturalWidth || 300, img.naturalHeight || 300];
     scale = Math.min(1, (stage.clientWidth - 40) / w, (stage.clientHeight - 40) / h);
     x = y = 0; fitted = true; apply();
   };
@@ -95,14 +96,23 @@ if (stage) {
   const show = () => {
     fit();
     stage.classList.add("ready");
-    if (img.naturalWidth) size.textContent = `${img.naturalWidth} × ${img.naturalHeight}`;
+    const [w, h] = natural ?? [img.naturalWidth, img.naturalHeight];
+    if (w) size.textContent = [`${w} × ${h}`, stage.dataset.note].filter(Boolean).join(" · ");
   };
+  stage.addEventListener("picture", ({detail: {canvas, width, height, note}}) => {
+    const first = shown !== canvas, was = natural;
+    shown.replaceWith(canvas);
+    shown = canvas;
+    natural = [width, height];
+    stage.dataset.note = note;
+    if (first || was[0] !== width || was[1] !== height) show(); else { apply(); size.textContent = `${width} × ${height} · ${note}`; }
+  });
   addEventListener("keydown", e => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const kind = {"+": "in", "=": "in", "-": "out", 0: "fit", 1: "one"}[e.key];
     if (kind) stage.querySelector(`[data-zoom=${kind}]`).click();
   });
-  img.addEventListener("error", () => {
+  if (!stage.dataset.src) img.addEventListener("error", () => {
     const loader = stage.querySelector(".loader");
     loader.classList.add("failed");
     loader.querySelector("span").textContent = "Your browser cannot show this image.";
@@ -115,12 +125,13 @@ if (stage) {
     const r = stage.getBoundingClientRect();
     zoom(Math.exp(-e.deltaY * 0.0025), e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2);
   }, {passive: false});
-  img.onpointerdown = e => {
-    img.setPointerCapture(e.pointerId);
+  stage.onpointerdown = e => {
+    if (e.target !== shown) return;
+    stage.setPointerCapture(e.pointerId);
     stage.classList.remove("ease");
     const sx = e.clientX - x, sy = e.clientY - y;
-    img.onpointermove = m => { x = m.clientX - sx; y = m.clientY - sy; fitted = false; apply(); };
-    img.onpointerup = () => { img.onpointermove = null; };
+    stage.onpointermove = m => { x = m.clientX - sx; y = m.clientY - sy; fitted = false; apply(); };
+    stage.onpointerup = stage.onpointercancel = () => { stage.onpointermove = null; };
   };
   stage.querySelector(".tools").onclick = e => {
     const kind = e.target.dataset.zoom;

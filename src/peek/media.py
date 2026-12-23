@@ -3,15 +3,13 @@
 Each renderer takes a Ctx and returns an HTML fragment.
 """
 import base64
-import bz2
-import gzip
 import html
 import itertools
 import json
-import lzma
-import tarfile
+import re
 import zipfile
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -28,6 +26,11 @@ class Preview:
     kind: str = "doc"  # doc, code, sheet, dir, binary or full (fills the window)
     stream: Optional[object] = None  # the rest of the body, for large files; see stream.py
     style: str = ""  # CSS of our own that this page needs
+    scripts: tuple = ()  # more of our own scripts, see frontend/src/page
+
+
+class Unfit(Exception):
+    """This renderer is not for this file after all."""
 
 
 @dataclass
@@ -41,8 +44,16 @@ class Ctx:
         return quote(self.path.name, errors="surrogateescape") + "?raw=1"
 
     @property
+    def url(self):
+        return self.data_url + quote(self.path.name, errors="surrogateescape")
+
+    @property
     def name(self):
         return html.escape(self.path.name)
+
+    @property
+    def ext(self):
+        return self.path.suffix.lower().lstrip(".")
 
 
 def human(size):
@@ -74,7 +85,7 @@ def _player(ctx, tag):
                      for s in (0.5, 0.75, 1, 1.25, 1.5, 2))
     extra = button("pip", "Picture in picture (i)", "pip") + button("full", "Full screen (f)", "full")
     art = f'<div class="disc"></div><p>{ctx.name}</p>' if tag == "audio" else ""
-    return (
+    return Preview(
         f'<div class="player {tag}" tabindex="0">{art}'
         f'<{tag} src="{ctx.src}" preload="metadata" playsinline></{tag}>'
         f'<p class="nope" hidden>Your browser cannot play this format.</p>'
@@ -84,7 +95,8 @@ def _player(ctx, tag):
         f'{button("mute", "Mute (m)", "volume", "mute")}'
         f'<input class="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">'
         f'<select class="speed" aria-label="Speed">{speeds}</select>'
-        f'{button("loop", "Loop (l)", "loop")}{extra if tag == "video" else ""}</div></div></div>')
+        f'{button("loop", "Loop (l)", "loop")}{extra if tag == "video" else ""}</div></div></div>', "full",
+        scripts=("viewers.js",))
 
 
 def render_video(ctx):
@@ -96,25 +108,60 @@ def render_audio(ctx):
 
 
 def render_image(ctx):
-    return (f'<div class="stage image"><img src="{ctx.src}" alt="{ctx.name}" draggable="false">'
+    return _picture(ctx, ("viewers.js",))
+
+
+def render_picture(ctx):
+    """One that most browsers need help with."""
+    return _picture(ctx, ("viewers.js", "picture.js"), f' data-src="{ctx.url}" data-ext="{ctx.ext}" data-name="{ctx.name}"')
+
+
+def _picture(ctx, scripts, data=""):
+    return Preview(
+            f'<div class="stage image"{data}><img src="{ctx.src}" alt="{ctx.name}" draggable="false">'
             f'<div class="loader"><i></i><span>Loading image</span></div>'
             f'<div class="tools"><button data-zoom="out">−</button><output></output>'
             f'<button data-zoom="in">+</button><button data-zoom="fit">Fit</button>'
-            f'<button data-zoom="one">1:1</button></div></div>')
+            f'<button data-zoom="one">1:1</button></div></div>', "full", scripts=scripts)
 
 
 def render_model(ctx):
-    ext = ctx.path.suffix.lower().lstrip(".")
-    return (f'<div class="stage" id="stage3d" data-ext="{ext}" data-name="{ctx.name}" '
-            f'data-src="{ctx.data_url}{quote(ctx.path.name, errors="surrogateescape")}">'
+    return Preview(
+            f'<div class="stage" id="stage3d" data-ext="{ctx.ext}" data-name="{ctx.name}" '
+            f'data-src="{ctx.url}">'
             f'<div class="tools"><button id="wire">Wireframe</button><button id="grid">Grid</button>'
             f'<button id="spin">Rotate</button><button id="reset">Reset view</button></div>'
             f'<div class="loader" id="load3d"><i></i><span>Loading model</span></div>'
-            f'<div class="status" id="info3d"></div></div>')
+            f'<div class="status" id="info3d"></div></div>', "full", scripts=("viewer3d.js",))
+
+
+def render_drawing(ctx):
+    """Flat drawings and maps."""
+    return Preview(
+            f'<div class="stage" id="sheet" data-ext="{ctx.ext}" data-name="{ctx.name}" data-src="{ctx.url}"><canvas id="flat"></canvas>'
+            f'<div class="tools"><button data-act="out" aria-label="Zoom out">−</button><output></output>'
+            f'<button data-act="in" aria-label="Zoom in">+</button><button data-act="fit">Fit</button></div>'
+            f'<div class="loader"><i></i><span>Loading drawing</span></div><div class="status"></div></div>', "full", scripts=("drawing.js",))
+
+
+def _numbers(ctx, pattern):
+    """These endings are used for other things too."""
+    with ctx.path.open("rb") as f:
+        if not re.search(pattern, f.read(20_000)):
+            raise Unfit
+    return render_model(ctx)
+
+
+def render_points(ctx):
+    return _numbers(ctx, rb"(?m)^\s*([A-Z][a-z]?\d*\s+)?-?[\d.]+(e[-+]?\d+)?[\s,;]+-?[\d.]+(e[-+]?\d+)?[\s,;]+-?[\d.]+")
+
+
+def render_toolpath(ctx):
+    return _numbers(ctx, rb"(?mi)^\s*(N\d+\s*)?(G0?[0-3]|G2[01]|G9[0-2])\b")
 
 
 def render_font(ctx):
-    url = ctx.data_url + quote(ctx.path.name, errors="surrogateescape")
+    url = ctx.url
     sizes = "".join(f'<p style="font-size:{s}px">The quick brown fox jumps over the lazy dog</p>'
                     for s in (14, 20, 32, 48))
     face = f'@font-face{{font-family:peekfont;src:url("{url}")}}.specimen{{font-family:peekfont,monospace}}'
@@ -123,17 +170,17 @@ def render_font(ctx):
             f'abcdefghijklmnopqrstuvwxyz<br>0123456789 !@#$%&amp;*()[]{{}}</p>{sizes}</div>', style=face)
 
 
-def _table(rows):
+def table(rows):
     return '<div class="tablewrap"><div class="scroll"><table>' + "".join(
         "<tr>" + "".join(f"<td>{html.escape('' if c is None else str(c))}</td>" for c in row) + "</tr>"
         for row in rows) + "</table></div></div>"
 
 
-def _article(body):
-    return f'<article class="markdown-body">{body}</article>'
+def article(body, **more):
+    return Preview(f'<article class="markdown-body">{body}</article>', **more)
 
 
-class _Limited:
+class Limited:
     """Reads an unpacked stream, but not without end."""
 
     def __init__(self, file):
@@ -145,29 +192,6 @@ class _Limited:
         data = self.file.read(min(size, 1 << 20) if size >= 0 else 1 << 20)
         self.left -= len(data)
         return data
-
-
-def render_archive(ctx):
-    """List what is inside; nothing is extracted."""
-    entries, note = [], ""
-    if zipfile.is_zipfile(ctx.path):
-        with zipfile.ZipFile(ctx.path) as z:
-            total = len(z.infolist())
-            entries = [(i.filename, human(i.file_size)) for i in z.infolist()[:2000]]
-    else:
-        # Getting from one name to the next means unpacking all that is between.
-        openers = {b"\x1f\x8b": gzip.open, b"BZ": bz2.open, b"\xfd7": lzma.open}
-        with ctx.path.open("rb") as f:
-            opener = openers.get(f.read(2), open)
-        with opener(ctx.path, "rb") as f, tarfile.open(fileobj=_Limited(f), mode="r|") as t:
-            try:
-                for m in itertools.islice(t, 2000):
-                    entries.append((m.name, human(m.size)))
-            except (EOFError, tarfile.TarError) as e:
-                note = f", {html.escape(str(e))}"
-        total = len(entries)
-    more = f", showing the first {len(entries):,}" if total > len(entries) else ""
-    return _article(f"<h2>{ctx.name}</h2><p>{total:,} entries{more}{note}</p>{_table(entries)}")
 
 
 def _check_unpacked(path):
@@ -182,7 +206,8 @@ def render_docx(ctx):
 
     _check_unpacked(ctx.path)
     with ctx.path.open("rb") as f:
-        return _article(mammoth.convert_to_html(f).value)
+        body = mammoth.convert_to_html(f, style_map="p[style-name='Title'] => h1:fresh\np[style-name='Subtitle'] => h3:fresh").value
+    return article(body.replace("<table>", '<div class="tablewrap"><div class="scroll"><table>').replace("</table>", "</table></div></div>"))
 
 
 def render_xlsx(ctx):
@@ -201,8 +226,8 @@ def render_xlsx(ctx):
                 rows.append(row)
                 left -= len(row)
             parts.append(f'<details{" open" if i == 0 else ""}><summary><b>{html.escape(sheet.title)}'
-                         f"</b></summary>{_table(rows)}{cut}</details>")
-        return _article("".join(parts))
+                         f"</b></summary>{table(rows)}{cut}</details>")
+        return article("".join(parts))
     finally:
         book.close()
 
@@ -241,11 +266,15 @@ def _json_node(value, key, depth, budget):
 
 
 def render_json(ctx):
+    return json_tree(json.loads(ctx.path.read_text("utf-8-sig")))
+
+
+def json_tree(data):
+    """Anything made of dicts and lists, to fold open."""
     from .stream import Stream
 
-    data = json.loads(ctx.path.read_text("utf-8-sig"))
     if not isinstance(data, (dict, list)) or len(data) <= JSON_PART:
-        return f'<div class="json">{_json_node(data, None, 0, [20000])}</div>'
+        return Preview(f'<div class="json">{_json_node(data, None, 0, [20000])}</div>')
     # A long list arrives as you scroll, like the lines of a long file.
     items = data.items() if isinstance(data, dict) else enumerate(data)
     stream = Stream(_part([_json_node(v, k, 1, budget) for k, v in batch])
@@ -278,39 +307,144 @@ def render_notebook(ctx):
             else:
                 text = join(out.get("text") or data.get("text/plain") or out.get("traceback", ""))
                 parts.append(f'<pre class="output">{html.escape(text)}</pre>')
-    return _article("".join(parts))
+    return article("".join(parts))
 
 
-def render_binary(ctx):
-    """Anything else: basic facts and the first bytes."""
+def render_binary(ctx, problem=""):
+    """Anything else: what it seems to be, and its bytes."""
+    from .stream import FileStream
+
+    def read(at):
+        with ctx.path.open("rb") as f:
+            f.seek(at)
+            data = f.read(HEX_ROWS * 16)
+        if not data:
+            return None, None
+        rows = []
+        for i in range(0, len(data), 16):
+            row = data[i:i + 16]
+            text = row.decode("latin-1").translate(PRINTABLE)
+            rows.append(f"<i><b>{at + i:08x}</b>  {row.hex(' '):<47}  {html.escape(text, quote=False)}\n</i>")
+        return f'<div class="chunk" style="--n:{len(rows)}">{"".join(rows)}</div>', at + len(data)
+
+    stream = FileStream(read, 0)
     with ctx.path.open("rb") as f:
-        head = f.read(512)
-    lines = []
-    for i in range(0, len(head), 16):
-        row = head[i:i + 16]
-        text = "".join(chr(b) if 32 <= b < 127 else "·" for b in row)
-        lines.append(f"{i:04x}  {row.hex(' '):<47}  {text}")
-    return _article(f"<h2>{ctx.name}</h2><p>{human(ctx.path.stat().st_size)} · no preview for this "
-                    f"type. First bytes:</p><pre>{html.escape(chr(10).join(lines))}</pre>")
+        what = describe(f.read(4096))
+    note = f'<p class="problem">Could not preview this file: {html.escape(problem)}</p>' if problem else ""
+    return Preview(f"<header><h2>{ctx.name}</h2><p>{human(ctx.path.stat().st_size)}{f' · {what}' if what else ''}</p>"
+                   f'{note}</header><pre><div id="stream">{stream.get(0) or ""}</div></pre>', "hex", stream)
 
 
-def _for(renderer, *extensions):
-    return {"." + e: renderer for e in extensions}
+HEX_ROWS = 128
+PRINTABLE = {i: "·" for i in (*range(32), *range(127, 161), 173)}
 
 
-RENDERERS = {
-    **_for(render_video, "mp4", "webm", "mov", "m4v", "ogv", "mkv", "avi"),
-    **_for(render_audio, "mp3", "wav", "ogg", "m4a", "flac", "aac", "opus"),
-    **_for(render_image, "png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp", "ico"),
-    **_for(render_model, "stl", "obj", "glb", "gltf", "ply", "3mf"),
-    **_for(render_font, "ttf", "otf", "woff", "woff2"),
-    **_for(render_archive, "zip", "jar", "whl", "tar", "tgz", "gz", "bz2", "xz"),
-    **_for(render_docx, "docx"),
-    **_for(render_xlsx, "xlsx", "xlsm"),
-    **_for(render_json, "json"),
-    **_for(render_notebook, "ipynb"),
-}
-# Renderers whose page fills the window instead of reading like a document.
-FULL = {render_video, render_audio, render_image, render_model}
-# Renderers that parse the whole file in memory.
-SIZE_LIMITED = {render_docx, render_xlsx, render_json, render_notebook}
+@dataclass(frozen=True)
+class Kind:
+    """How to show a type of file: a function here, or "module.function" elsewhere,
+    which is loaded the first time it is needed."""
+    make: object
+    most: float = MAX_DOC  # bytes; for renderers that read the whole file into memory
+
+    def __call__(self, ctx):
+        if ctx.path.stat().st_size > self.most:
+            raise Unfit(f"it is larger than {human(self.most)}")
+        make = self.make
+        if isinstance(make, str):
+            module, name = make.split(".")
+            make = getattr(import_module(f".{module}", __package__), name)
+        return make(ctx)
+
+
+ANY = float("inf")
+KINDS = {f".{ext}": Kind(make, most) for make, most, extensions in (
+    (render_video, ANY, "mp4 webm mov m4v ogv mkv avi"),
+    (render_audio, ANY, "mp3 wav ogg m4a flac aac opus"),
+    (render_image, ANY, "png jpg jpeg jfif gif webp svg avif bmp ico apng"),
+    (render_picture, ANY, "heic heif hif heics tif tiff btf psd psb jxl jp2 j2k jpf jpx j2c jpc tga icb vda vst dds hdr exr "
+                          "ppm pgm pbm pnm pam pfm pcx qoi icns xbm dcm dicom"),
+    ("pictures.render_raw", ANY, "cr2 cr3 crw nef nrw arw sr2 srf dng orf rw2 raf pef srw rwl iiq 3fr fff erf kdc dcr mrw x3f mos"),
+    ("pictures.render_inside", ANY, "sketch xd fig kra ora procreate afdesign afphoto afpub af blend blend1 f3d f3z sldprt sldasm slddrw ipt iam idw "
+                                    "dwg dwt skp 3dm rvt rfa indd cdr c4d max ma prt catpart x3g bgcode"),
+    ("pictures.render_comic", ANY, "cbz"),
+    ("slides.render_pptx", 1e9, "pptx pptm ppsx potx"),
+    ("office.render_ppt", 3e8, "ppt pps pot"),
+    ("office.render_doc", 1e8, "doc dot"),
+    ("office.render_xls", 1e8, "xls xlt"),
+    ("office.render_rtf", 1e8, "rtf"),
+    ("office.render_odt", 1e8, "odt ott odm"),
+    ("office.render_ods", 1e8, "ods ots"),
+    ("office.render_odp", 1e9, "odp otp odg otg"),
+    ("mail.render_eml", 1e8, "eml emlx"),
+    ("mail.render_mbox", ANY, "mbox"),
+    ("mail.render_msg", 1e8, "msg"),
+    ("mail.render_ics", 1e8, "ics ical ifb"),
+    ("mail.render_vcf", 1e8, "vcf vcard"),
+    ("books.render_epub", 1e9, "epub"),
+    ("books.render_fb2", 1e8, "fb2"),
+    ("books.render_mobi", 3e8, "mobi prc azw azw3"),
+    (render_model, ANY, "stl obj glb gltf ply 3mf step stp p21 iges igs brep brp fcstd ifc fbx dae 3ds amf wrl vrml lwo kmz "
+                        "usd usda usdc usdz vox drc vtk vtp pcd off splat las laz bvh ent mol sdf cif mmcif gcode gco"),
+    ("books.render_pdb", ANY, "pdb"),
+    (render_points, ANY, "xyz pts asc"),
+    (render_toolpath, ANY, "g nc cnc ngc tap"),
+    (render_font, ANY, "ttf otf woff woff2"),
+    (render_drawing, ANY, "dxf geojson topojson gpx kml shp"),
+    ("listing.render_archive", ANY, "zip jar whl tar tgz tbz tbz2 txz gz bz2 xz zst 7z rar iso deb udeb rpm cab a ar cpio lzma war ear aar apk apks xapk ipa crx xpi vsix nupkg "
+                                    "egg appx msix aab conda sublime-package mcaddon mcpack mrpack love oxt zipx"),
+    ("data.render_sqlite", ANY, "sqlite sqlite3 db db3 s3db sl3 gpkg mbtiles"),
+    ("data.render_jsonl", ANY, "jsonl ndjson"),
+    ("data.render_plist", MAX_DOC, "plist mobileconfig mobileprovision webloc"),
+    ("data.render_torrent", MAX_DOC, "torrent"),
+    ("data.render_npy", ANY, "npy"),
+    ("data.render_npz", ANY, "npz"),
+    ("data.render_safetensors", ANY, "safetensors"),
+    ("data.render_gguf", ANY, "gguf"),
+    ("data.render_table", ANY, "parquet pq arrow feather arrows ipc h5 hdf5 he5 hdf nc nc4 cdf mat"),
+    ("data.render_code_of_diagram", MAX_DOC, "mmd mermaid"),
+    (render_docx, MAX_DOC, "docx"),
+    (render_xlsx, MAX_DOC, "xlsx xlsm"),
+    (render_json, MAX_DOC, "json har webmanifest avsc jsonld"),
+    (render_notebook, MAX_DOC, "ipynb"),
+) for ext in extensions.split()}
+
+# How files start, for those whose name does not say what they are.
+MAGIC = (
+    (0, b"\x89PNG", "png"), (0, b"\xff\xd8\xff", "jpg"), (0, b"GIF8", "gif"), (8, b"WEBP", "webp"), (0, b"BM", "bmp"),
+    (4, b"ftypavif", "avif"), (4, b"ftypqt", "mov"), (4, b"ftypM4A", "m4a"),
+    (0, b"\x1aE\xdf\xa3", "mkv"), (0, b"ID3", "mp3"), (0, b"fLaC", "flac"), (0, b"OggS", "ogg"), (8, b"WAVE", "wav"), (8, b"AVI ", "avi"),
+    (4, b"ftypheic", "heic"), (4, b"ftypheix", "heic"), (4, b"ftypmif1", "heic"), (0, b"II*\0", "tif"), (0, b"MM\0*", "tif"),
+    (0, b"8BPS", "psd"), (0, b"\0\0\0\x0cJXL ", "jxl"), (0, b"\xff\x0a", "jxl"), (0, b"\0\0\0\x0cjP  ", "jp2"), (0, b"DDS ", "dds"),
+    (0, b"v/1\1", "exr"), (0, b"#?RADIANCE", "hdr"), (0, b"qoif", "qoi"), (0, b"icns", "icns"), (128, b"DICM", "dcm"), (4, b"ftyp", "mp4"),
+    (0, b"glTF", "glb"), (0, b"ISO-10303-21", "step"), (0, b"Kaydara FBX", "fbx"),
+    (0, b"\0\1\0\0", "ttf"), (0, b"OTTO", "otf"), (0, b"wOFF", "woff"), (0, b"wOF2", "woff2"),
+    (0, b"SQLite format 3\0", "sqlite"), (0, b"PAR1", "parquet"), (0, b"ARROW1", "arrow"), (0, b"\x89HDF", "h5"), (0, b"\x93NUMPY", "npy"), (0, b"GGUF", "gguf"),
+    (0, b"{\\rtf", "rtf"), (0, b"BEGIN:VCALENDAR", "ics"), (0, b"BEGIN:VCARD", "vcf"), (0, b"bplist00", "plist"), (60, b"BOOKMOBI", "mobi"),
+    (0, b"PK\3\4", "zip"), (0, b"\x1f\x8b", "gz"), (0, b"BZh", "bz2"), (0, b"\xfd7zXZ", "xz"), (257, b"ustar", "tar"), (0, b"\x28\xb5\x2f\xfd", "zst"),
+    (0, b"7z\xbc\xaf\x27\x1c", "7z"), (0, b"Rar!\x1a\x07", "rar"), (0, b"!<arch>\n", "ar"), (0, b"\xed\xab\xee\xdb", "rpm"), (0, b"MSCF", "cab"),
+)
+# For files without a preview of their own, at least a name.
+OTHERS = ((b"\x7fELF", "Linux program or library"), (b"MZ", "Windows program or library"), (b"\xcf\xfa\xed\xfe", "macOS program or library"),
+          (b"\xca\xfe\xba\xbe", "macOS program for several processors, or a Java class"), (b"\0asm", "WebAssembly"),
+          (b"\x4c\0\0\0\1\x14\2\0", "Windows shortcut"), (b"!<arch>", "static library or package"))
+
+
+def describe(head):
+    return next((name for magic, name in OTHERS if head.startswith(magic)), "")
+
+
+def is_pdf(path):
+    with path.open("rb") as f:
+        return f.read(5) == b"%PDF-"
+
+
+def kinds(path):
+    """The renderers to try, best first: what the name says, then what the content says."""
+    ext = path.suffix.lower()
+    if ext in KINDS:
+        yield KINDS[ext]
+    with path.open("rb") as f:
+        head = f.read(300)
+    found = next((e for at, magic, e in MAGIC if head[at:at + len(magic)] == magic), None)
+    if found and KINDS[f".{found}"] is not KINDS.get(ext):
+        yield KINDS[f".{found}"]

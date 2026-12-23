@@ -16,6 +16,7 @@ dependencies = [
   "mammoth>=1.6",
   "openpyxl>=3.1",
   "segno>=1.5",
+  "xlrd>=2",
 ]
 
 [project.urls]

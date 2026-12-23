@@ -112,6 +112,7 @@ pre.mermaid svg{max-width:100%;height:auto;animation:rise .4s var(--out)}
 .toc .h2{padding-left:26px}.toc .h3{padding-left:38px}
 .toc i{position:absolute;left:0;top:0;width:2px;height:20px;border-radius:2px;background:var(--accent);
   transition:translate .3s var(--out),height .3s var(--out)}
+.book>#stream>.part{margin:0 -4px;padding:0 4px}.book table{max-width:100%}.book pre{white-space:pre-wrap}
 @media(max-width:1040px){.toc{display:none}main{padding:32px 28px 100px}}
 
 /* Source: lines are numbered by counters, so copying never includes numbers */
@@ -141,6 +142,10 @@ pre.mermaid svg{max-width:100%;height:auto;animation:rise .4s var(--out)}
 .highlight .gs{font-weight:700}.highlight .ge{font-style:italic}
 
 /* Spreadsheets of text */
+.hex main{display:block;padding:34px 40px 100px}.hex h2{margin:0;font-size:1.35em}.hex header>p{margin:.3em 0 1.6em;color:var(--soft)}
+.hex pre{margin:0;font:12.5px/1.7 var(--mono);text-rendering:auto;overflow-x:auto}.hex i b{font-weight:400;color:var(--soft)}
+.hex .chunk i{padding:0;white-space:pre}.hex .chunk i:before{content:none}
+.hex .chunk{content-visibility:auto;contain-intrinsic-size:auto calc(var(--n)*1.7em)}
 .sheet main{display:block;padding:0 0 100px}
 .grid{width:max(100%,var(--w));font:13.5px/1.5 var(--sans);font-variant-numeric:tabular-nums}
 .grid table{table-layout:fixed;width:100%;border-collapse:separate;border-spacing:0}
@@ -184,14 +189,64 @@ pre.mermaid svg{max-width:100%;height:auto;animation:rise .4s var(--out)}
 .specimen{flex:0 1 900px;min-width:0;overflow-wrap:anywhere}.specimen .big{font-size:96px;margin:0}
 .markdown-body pre.output{border-left:3px solid var(--line);margin-bottom:1.1em}
 
+/* Slides: sizes are shares of the slide's width, so they fit any window without a script */
+.slides main{display:block;padding:34px 24px 90px}
+.sheetlet{content-visibility:auto;contain-intrinsic-size:auto 640px;margin:0 auto 26px;max-width:min(1100px,calc((100vh - 110px)*var(--ratio)));padding:0 6px 6px}
+.leaf{position:relative}.leaf small{position:absolute;right:calc(100% + 12px);top:4px;color:var(--faint);font-variant-numeric:tabular-nums}
+.slide{position:relative;aspect-ratio:var(--ratio);container-type:inline-size;overflow:hidden;border-radius:6px;color-scheme:light;
+  box-shadow:0 0 0 1px var(--line),0 8px 28px #0001;font-kerning:normal;line-height:1.18}
+.slide .shape{position:absolute;box-sizing:border-box}
+.slide :is(.shape>svg,.back){position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.slide .back{object-fit:cover}
+.slide .pic{overflow:hidden}.slide .pic img{position:absolute;width:100%;height:100%;max-width:none}
+.slide .text{position:absolute;inset:0;box-sizing:border-box;display:flex;flex-direction:column;white-space:pre-wrap;overflow-wrap:break-word}
+.slide p{margin:0}.slide .mark{display:inline-block;text-indent:0}.slide a{color:inherit}
+.slide table{width:100%;height:100%;border-collapse:collapse;table-layout:fixed}
+.slide td{padding:.4cqw .8cqw;vertical-align:middle;border:1px solid #8883;overflow-wrap:break-word}
+.slide .chart text{fill:currentColor}
+@media(max-width:760px){.leaf small{display:none}.slides main{padding:16px 10px 80px}.sheetlet{margin-bottom:14px}}
+
+/* Letters, calendars, contacts */
+.letter{flex:0 1 820px;min-width:0;overflow-wrap:break-word}.letters{flex:0 1 900px;min-width:0}
+.letter h1{margin:0 0 .6em;font:650 1.6em/1.25 var(--sans);letter-spacing:-.018em}
+.letter header{border-bottom:1px solid var(--line);margin-bottom:22px;padding-bottom:16px}
+:is(.letter,.person) dl{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin:0;font-size:14px}:is(.letter,.person) dt{color:var(--soft)}
+:is(.letter,.person) dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.letter ul{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:14px 0 0;padding:0}.letter header li{padding:6px 12px;border-radius:9px;background:var(--tint);font-size:13.5px}
+.letter small{color:var(--soft)}.letter .plain{white-space:pre-wrap;font:calc(var(--size)*.94)/1.65 var(--sans)}.letter a{color:var(--accent)}
+.paper{background:#fff;color:#1a1f1d;color-scheme:light;border-radius:12px;padding:22px;overflow-x:auto;box-shadow:inset 0 0 0 1px var(--line)}.paper img{max-width:100%;height:auto}.paper a{color:#0b57d0}
+.mail{border-bottom:1px solid var(--line);contain-intrinsic-size:auto 46px}.mail summary{padding:11px 4px;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mail summary span{color:var(--soft);margin-left:8px}.mail .letter{padding:14px 4px 30px}
+.event{display:grid;grid-template-columns:44px 1fr;gap:16px;padding:12px 0;border-top:1px solid var(--line);font-family:var(--sans);font-size:15px;line-height:1.5}
+.event time{text-align:center;color:var(--soft);font-size:12px}.event time b{display:block;font-size:22px;line-height:1.2;color:var(--ink)}
+.event small{display:block;color:var(--soft)}.event p{margin:.35em 0 0!important;white-space:pre-wrap;color:var(--soft);font-size:14px}
+.person{display:flex;gap:16px;padding:14px 0;border-top:1px solid var(--line);font-family:var(--sans);font-size:15px}
+.person>:is(img,i){flex:none;width:52px;height:52px;border-radius:50%!important;object-fit:cover;display:grid;place-items:center;background:var(--wash);color:var(--accent);font:600 18px var(--sans)}
+.card{position:relative;padding:18px 24px;margin-bottom:16px;border-radius:12px;background:var(--tint)}.card>small{position:absolute;right:16px;top:12px;color:var(--faint)}
+.card :is(h2,ul){margin:0 0 .5em}.card h2{font-size:1.2em}
+
+/* Tables that are read in the background */
+.rows{display:flex;flex-direction:column;touch-action:auto}
+.rows .about{flex:none;display:flex;align-items:center;gap:14px;padding:10px 16px;font-size:13px;color:var(--soft);font-variant-numeric:tabular-nums}
+.rows select{max-width:min(60vw,520px);padding:7px 10px;border:1px solid var(--line);border-radius:9px;background:var(--paper)}
+.rows .view{flex:1;overflow:auto;outline:none;border-top:1px solid var(--line);scrollbar-width:thin}
+.rows .room{position:relative;min-width:max-content}.rows table{table-layout:fixed;border-collapse:separate;border-spacing:0;font:13px/20px var(--sans);font-variant-numeric:tabular-nums;will-change:transform}
+.rows td{height:32px;box-sizing:border-box;padding:5px 12px;border-bottom:1px solid var(--line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rows td.none,.rows td:first-child{color:var(--faint)}.rows td:first-child{text-align:right;user-select:none}
+.rows tr:hover td{background:var(--tint)}
+.rows th{padding:6px 12px;text-align:left;font-weight:600;background:var(--tint);border-bottom:1px solid var(--line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rows th small{display:block;font-weight:400;font-size:11.5px;line-height:15px;color:var(--soft)}
+
+.comic{display:grid;justify-items:center;gap:14px;padding:24px 12px 80px}.comic p{color:var(--soft);margin:0}.comic img{max-width:min(100%,1000px);height:auto;min-height:200px;border-radius:4px}
+
 /* Image and 3D stages */
 .full body{overflow:hidden}
 .full main{padding:0;height:100vh;display:block}
 .stage{position:relative;width:100%;height:100%;overflow:hidden;touch-action:none}
 .stage.image{background:repeating-conic-gradient(var(--tint) 0 25%,transparent 0 50%) 0 0/24px 24px}
-.stage.image img{position:absolute;left:50%;top:50%;max-width:none;cursor:grab;opacity:0;transition:opacity .3s}
-.stage.image img:active,.stage canvas:active{cursor:grabbing}
-.stage.image.ease img{transition:opacity .3s,transform .28s var(--out)}
+.stage.image :is(img,canvas){position:absolute;left:50%;top:50%;max-width:none;cursor:grab;opacity:0;transition:opacity .3s}
+.stage.image :is(img,canvas):active,.stage canvas:active{cursor:grabbing}
+.stage.image.ease :is(img,canvas){transition:opacity .3s,transform .28s var(--out)}
 .stage.ready img{opacity:1}
 .stage canvas{display:block;width:100%;height:100%;cursor:grab;opacity:0;transition:opacity .4s}
 .stage.ready canvas{opacity:1}
@@ -204,8 +259,13 @@ pre.mermaid svg{max-width:100%;height:auto;animation:rise .4s var(--out)}
 .tools button{border:0;background:none;padding:7px 12px;border-radius:9px;cursor:pointer;transition:background .15s,scale .15s}
 .tools button:hover{background:#fff2}.tools button:active{scale:.94}
 .tools button.on{background:#4fd1a5;color:#08130f}
+.tools input[type=range]{width:150px;accent-color:#4fd1a5;margin:0 8px}
 .tools output{min-width:52px;text-align:center;font-size:12.5px;font-variant-numeric:tabular-nums}
 .status{position:absolute;top:14px;left:18px;font-size:12.5px;color:var(--soft)}
+
+.stage canvas#flat{position:absolute;inset:0;touch-action:none}
+.layers{position:absolute;top:12px;right:16px;max-height:60%;overflow:auto;padding:8px 14px;border-radius:12px;background:var(--paper);box-shadow:inset 0 0 0 1px var(--line);font-size:13px;scrollbar-width:thin}
+.layers summary{cursor:pointer;color:var(--soft)}.layers label{display:flex;gap:8px;align-items:center;padding:3px 0;cursor:pointer}.layers input{accent-color:var(--accent);margin:0}
 
 /* Video and audio player */
 .player{position:relative;width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;

@@ -197,6 +197,11 @@ if (rendered) {
     if ((e.target as Element).closest?.("h1,h2,h3,h4,h5,h6")) markdownLines().catch(() => {});
   }, {passive: true});
 
+  /** The place that a link points to, which may still have to arrive. */
+  const find = async (id: string) => {
+    while (!document.getElementById(id) && more) await loadMore();
+    return document.getElementById(id);
+  };
   addEventListener("click", async e => {
     const target = e.target as Element;
     const button = target.closest<HTMLElement>("[data-copy]");
@@ -217,7 +222,7 @@ if (rendered) {
     } else if (url.pathname === location.pathname && url.hash) {
       e.preventDefault();
       const id = decodeURIComponent(url.hash.slice(1));
-      document.getElementById(id)?.scrollIntoView({behavior: calm ? "auto" : "smooth"});
+      (await find(id))?.scrollIntoView({behavior: calm || more ? "auto" : "smooth"});
     } else if (framed) {
       e.preventDefault();
       tell({peek: "open", href: url.href});
@@ -231,10 +236,11 @@ const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const toc = document.querySelector<HTMLElement>("nav.toc");
 if (toc) {
   const marker = toc.appendChild(document.createElement("i"));
-  const pairs = [...toc.querySelectorAll("a")].flatMap(a => {
+  const links = [...toc.querySelectorAll("a")], find = () => links.flatMap(a => {
     const heading = document.getElementById(decodeURIComponent(a.hash.slice(1)));
     return heading ? [{a, heading, part: heading.closest(".part")}] : [];
   });
+  let pairs = find(), known = next;
   // Asking where a heading is makes the browser lay out its part, so go by the part when that is enough.
   const above = ({heading, part}: typeof pairs[0]) => {
     const box = part?.getBoundingClientRect();
@@ -244,6 +250,7 @@ if (toc) {
   let at: HTMLElement | null = null, queued = false;
   const spy = () => {
     queued = false;
+    if (known !== next) { known = next; pairs = find(); } // more of the book has arrived
     let low = 0, high = pairs.length - 1; // headings are in order, so search by halves
     while (low < high) {
       const middle = (low + high + 1) >> 1;
